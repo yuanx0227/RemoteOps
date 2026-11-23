@@ -35,7 +35,7 @@ public sealed class LlmOptions
     /// <summary>OpenAI 兼容接口地址。DeepSeek 为 https://api.deepseek.com；自己部署（vLLM 等）时改成内网地址，例如 http://10.0.0.5:8000/v1。</summary>
     public string BaseUrl { get; set; } = "https://api.deepseek.com";
 
-    public string Model { get; set; } = "deepseek-v4-pro";
+    public string Model { get; set; } = "deepseek-v4-flash";
 
     /// <summary>从哪个环境变量读 API Key（不要把 Key 写进配置文件）。自己部署不需要 Key 时留空即可。</summary>
     public string ApiKeyEnv { get; set; } = "DEEPSEEK_API_KEY";
