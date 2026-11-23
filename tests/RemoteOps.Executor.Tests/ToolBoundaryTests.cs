@@ -284,16 +284,69 @@ public sealed class ToolRegistryTests : IDisposable
     [Fact]
     public void Every_builtin_tool_is_read_only()
     {
-        var options = new ExecutorOptions
-        {
-            AuditLogFile = AuditPath,
-            Databases = { new DatabaseOptions { Id = "biz", Type = "postgresql" } },
-        };
-        var ctx = new ExecutorContext(options, new Inventory());
+        var ctx = new ExecutorContext(new ExecutorOptions { AuditLogFile = AuditPath }, new Inventory());
 
         List<ToolDefinition> definitions = ToolFactory.Create(ctx).Definitions;
 
-        Assert.Contains(definitions, d => d.Name == "db_query");
         Assert.All(definitions, d => Assert.Equal(RiskLevel.ReadOnly, d.Risk));
+    }
+
+    [Fact]
+    public void Database_tools_are_provided_without_any_configuration()
+    {
+        var options = new ExecutorOptions { AuditLogFile = AuditPath, AutoDiscoverDatabases = false };
+        var ctx = new ExecutorContext(options, new Inventory());
+
+        List<string> names = ToolFactory.Create(ctx).Definitions.Select(d => d.Name).ToList();
+
+        Assert.Contains("db_list", names);
+        Assert.Contains("db_schema", names);
+        Assert.Contains("db_query", names);
+        Assert.Contains("db_template", names);
+    }
+}
+
+/// <summary>业务库目录：配置的库加上自动发现的库；没有库时 db_list 要告诉 agent 怎么配置。</summary>
+public class DatabaseCatalogTests(Xunit.Abstractions.ITestOutputHelper output)
+{
+    private static ExecutorContext Context(params DatabaseOptions[] databases) =>
+        new(new ExecutorOptions { AutoDiscoverDatabases = false, Databases = databases.ToList() }, new Inventory());
+
+    [Fact]
+    public async Task Db_list_says_so_when_no_database()
+    {
+        string output = await new DbListTool(Context()).ExecuteAsync(new JsonObject(), default);
+        Assert.Contains("没有配置好的业务库", output);
+    }
+
+    [Fact]
+    public async Task Finds_configured_database_case_insensitively()
+    {
+        ExecutorContext ctx = Context(new DatabaseOptions { Id = "Main", Type = "sqlserver" });
+        Assert.Equal("Main", (await ctx.Databases.FindAsync("main", default)).Id);
+        await Assert.ThrowsAsync<ToolException>(() => ctx.Databases.FindAsync("other", default));
+    }
+
+    [Fact]
+    public async Task Db_query_on_unknown_database_is_rejected_before_connecting()
+    {
+        var tool = new DbQueryTool(Context());
+        await Assert.ThrowsAsync<ToolException>(() =>
+            tool.ExecuteAsync(Ctx.Args(new { database = "master", sql = "SELECT 1" }), default));
+    }
+
+    [SkippableFact]
+    public async Task Discovers_local_sql_server_databases_when_available()
+    {
+        // 只在装了 SQL Server、且当前账号能用 Windows 集成验证登录的机器上有意义；其他情况跳过。
+        Skip.IfNot(OperatingSystem.IsWindows());
+        var catalog = new DatabaseCatalog(new ExecutorOptions());
+        DatabaseCatalog.Snapshot snapshot = await catalog.GetAsync(default);
+        Skip.If(snapshot.Databases.Count == 0 && snapshot.Notes.Count == 0, "本机没有 SQL Server 实例");
+        snapshot.Databases.ToList().ForEach(d => output.WriteLine("库：" + d.Id));
+        snapshot.Notes.ToList().ForEach(n => output.WriteLine("注意：" + n));
+
+        Assert.All(snapshot.Databases, d => Assert.Equal("sqlserver", d.Type));
+        Assert.All(snapshot.Databases, d => Assert.Contains("Integrated Security=True", d.ConnectionString));
     }
 }

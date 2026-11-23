@@ -16,8 +16,17 @@ public sealed class ExecutorOptions
     /// <summary>站点令牌，在云端 Web 端创建站点时生成。</summary>
     public string Token { get; set; } = "";
 
-    /// <summary>允许 agent 读取的目录（日志目录、配置目录）。不在这些目录里的文件一律拒绝。</summary>
+    /// <summary>
+    /// 可选：只允许 agent 读这些目录（给要求严格的站点用）。不配置时可以读整台机器，内置的敏感路径黑名单除外（见 <see cref="PathGuard"/>）。
+    /// </summary>
     public List<string> AllowedReadDirs { get; set; } = new();
+
+    /// <summary>可选：在内置黑名单之外，再禁止 agent 读取的目录或文件。</summary>
+    public List<string> DeniedReadDirs { get; set; } = new();
+
+    /// <summary>执行器配置文件自己的路径（里面有站点令牌和业务库密码），始终禁止读取。</summary>
+    [JsonIgnore]
+    public string? ConfigFile { get; private set; }
 
     /// <summary>文件默认编码：utf-8 或 gbk（中文 Windows 上的老程序常用 gbk）。</summary>
     public string FileEncoding { get; set; } = "utf-8";
@@ -36,6 +45,19 @@ public sealed class ExecutorOptions
 
     /// <summary>现场业务库。只读账号是推荐做法，但不强制（见 docs/adr/0007）。</summary>
     public List<DatabaseOptions> Databases { get; set; } = new();
+
+    /// <summary>
+    /// 是否自动发现本机 SQL Server 的库（仅 Windows），用执行器自己的 Windows 账号连接，不需要密码。
+    /// 默认开启，让没配 databases 的站点也能查库；不想让 agent 查本机库时设为 false。
+    /// </summary>
+    public bool AutoDiscoverDatabases { get; set; } = true;
+
+    /// <summary>
+    /// 是否允许 agent 自己指定数据库连接（db_schema / db_query 的 type + connection）。
+    /// agent 自己找到数据库和产品配置文件，密码用 {from:文件#键} 引用，由执行器在现场替换；
+    /// 连接目标只能是本机、台账设备或内网地址，引用的文件和 read_file 受同样的限制。设为 false 时只能查 databases 里的库。
+    /// </summary>
+    public bool AllowAgentDbConnect { get; set; } = true;
 
     /// <summary>单次工具输出的最大字符数，超出部分截断后再上传。</summary>
     public int MaxOutputChars { get; set; } = 8000;
@@ -70,6 +92,7 @@ public sealed class ExecutorOptions
         var options = JsonSerializer.Deserialize<ExecutorOptions>(File.ReadAllText(path), ProtocolJson.Options)
             ?? throw new InvalidDataException("执行器配置文件为空");
         options.BaseDir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? AppContext.BaseDirectory;
+        options.ConfigFile = Path.GetFullPath(path);
 
         if (string.IsNullOrWhiteSpace(options.SiteId) || string.IsNullOrWhiteSpace(options.Token))
         {
@@ -104,7 +127,15 @@ public sealed class DatabaseOptions
     /// <summary>sqlserver / mysql / postgresql / dm（达梦）/ kingbase（人大金仓）。</summary>
     public string Type { get; set; } = "";
 
+    /// <summary>
+    /// 连接串（ADO.NET 或 JDBC URL）。可以用 {from:文件路径#键} 引用产品配置文件里的值，
+    /// 不用在这里再抄一遍账号密码，现场改了密码也会跟着生效。
+    /// </summary>
     public string ConnectionString { get; set; } = "";
+
+    /// <summary>连接串里的引用已经替换过（agent 指定的连接），连接时不再替换。</summary>
+    [JsonIgnore]
+    public bool ConnectionStringResolved { get; init; }
 
     /// <summary>给 agent 看的说明：这是哪个系统的库、主要存什么。</summary>
     public string Description { get; set; } = "";

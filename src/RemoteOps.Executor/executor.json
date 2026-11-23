@@ -8,10 +8,12 @@
   // 云端地址。原型阶段在内网用 ws://，正式部署必须改成 wss://
   "cloudUrl": "ws://127.0.0.1:5080/ws/executor",
 
-  // 允许 agent 读取的目录（日志目录、配置目录，只读）。Windows 示例："C:\\ProgramData\\Collector\\logs"
-  "allowedReadDirs": [
-    "/var/log"
-  ],
+  // 可选：只允许 agent 读这些目录。留空时可以读整台机器的文件（密码、密钥、凭据等敏感路径始终拒绝，见 README）。
+  // 对数据敏感的站点建议配置，例如 [ "C:\\ProgramData\\Collector\\logs", "C:\\Collector\\config" ]
+  "allowedReadDirs": [],
+
+  // 可选：在内置黑名单之外，再禁止 agent 读取的目录或文件
+  "deniedReadDirs": [],
 
   // 文件默认编码：utf-8 或 gbk
   "fileEncoding": "utf-8",
@@ -20,9 +22,22 @@
   // "productVersionFile": "/opt/collector/VERSION",
   // "productVersionAssembly": "C:\\Collector\\Collector.exe",
 
+  // Windows 上自动发现本机 SQL Server 的库，用执行器自己的 Windows 账号连接（不需要密码）。
+  // 不想让 agent 查本机库，或要改用只读账号时，设为 false 并在下面的 databases 里配置
+  "autoDiscoverDatabases": true,
+
+  // 是否允许 agent 自己找数据库并直接连接（不在 databases 里的库，包括在另一台服务器上的）。
+  // agent 从产品配置文件里找连接信息，密码写成引用 {from:文件#键}，由执行器在本地替换，agent 和云端看不到密码。
+  // 只能连本机、设备台账里的主机和内网地址；引用的文件和 read_file 受同样的读取限制。设为 false 时只能查 databases 里的库
+  "allowAgentDbConnect": true,
+
   // 现场业务库。type：sqlserver / mysql / postgresql / dm（达梦）/ kingbase（人大金仓）
   // 推荐使用只读账号；普通账号也能用，但执行器只做语句检查（见 docs/adr/0007）
+  // connectionString 里也可以用 {from:文件#键} 引用产品配置文件里的值，不用再抄账号密码，例如：
+  //   "connectionString": "{from:C:\\Collector\\appsettings.json#ConnectionStrings:Default}"
+  //   "connectionString": "Server=10.0.0.5;Database=mes;User ID=app;Password={from:/opt/mes/application.yml#spring.datasource.password}"
   "databases": [
+    // 单独配置只读账号（推荐，权限最小）：
     // {
     //   "id": "main",
     //   "type": "sqlserver",

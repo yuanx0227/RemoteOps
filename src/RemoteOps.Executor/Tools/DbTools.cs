@@ -15,15 +15,29 @@ public static class DbAccess
 
     public static readonly string[] SupportedTypes = { "sqlserver", "mysql", "postgresql", "dm", "kingbase" };
 
-    public static DatabaseOptions Find(ExecutorContext ctx, string id) =>
-        ctx.Options.Databases.FirstOrDefault(d => string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase))
-        ?? throw new ToolException($"没有标识为“{id}”的业务库。可以先调用 db_list 查看。");
-
     public static async Task<DbConnection> OpenAsync(ExecutorContext ctx, DatabaseOptions db, CancellationToken ct)
     {
         DbProviderFactory factory = GetFactory(ctx, db);
         DbConnection connection = factory.CreateConnection() ?? throw new ToolException("驱动无法创建连接。");
-        connection.ConnectionString = db.ConnectionString;
+        try
+        {
+            // executor.json 里配置的连接串也可以用 {from:文件#键} 引用产品配置；那是现场自己写的本地策略，不限制目录。
+            connection.ConnectionString = db.ConnectionStringResolved
+                ? db.ConnectionString
+                : ConnectionStringReader.Build(db.Type, db.ConnectionString, null, null, ctx.Options.Resolve);
+        }
+        catch (Exception ex)
+        {
+            await connection.DisposeAsync();
+            if (ex is ToolException)
+            {
+                throw;
+            }
+
+            // 不带原始异常信息：解析失败的消息里可能带着连接串片段。
+            throw new ToolException($"业务库 {db.Id} 的连接串无效（{ex.GetType().Name}），请检查连接串。");
+        }
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(15));
         try
@@ -154,13 +168,41 @@ public static class DbAccess
 
 public sealed class DbListTool(ExecutorContext ctx) : ToolBase(
     "db_list",
-    "列出本站点可以查询的业务库（标识、类型、说明、账号类型）以及每个库预先写好的查询模板。查业务数据前先调用它。",
+    "列出现场配置好的业务库、自动发现的本机 SQL Server 库，以及每个库预先写好的查询模板。" +
+    "查业务数据、数据库里有哪些表之前先调用它；这里没有要找的库时，可以自己找连接信息后直接连接。",
     Schema.Object())
 {
-    public override Task<string> ExecuteAsync(JsonObject args, CancellationToken ct)
+    public override async Task<string> ExecuteAsync(JsonObject args, CancellationToken ct)
     {
+        DatabaseCatalog.Snapshot snapshot = await ctx.Databases.GetAsync(ct);
         var sb = new StringBuilder();
-        foreach (DatabaseOptions db in ctx.Options.Databases)
+        if (snapshot.Databases.Count == 0)
+        {
+            sb.AppendLine("现场没有配置好的业务库，也没有自动发现本机的 SQL Server 库。");
+        }
+
+        foreach (string note in snapshot.Notes)
+        {
+            sb.AppendLine("注意：" + note);
+        }
+
+        if (ctx.Options.AllowAgentDbConnect)
+        {
+            sb.AppendLine("要查的库不在下面时，可以自己找连接信息后直接连接：用 list_services / check_port 找数据库服务（可能在另一台服务器上），" +
+                          "用 list_files / read_file 在产品配置文件里找连接串，然后在 db_schema / db_query 里传 type 和 connection。" +
+                          "配置文件里的密码已脱敏，你看不到：连接串里的密码写成 {from:配置文件路径#键}，" +
+                          "整个连接串都在配置文件里时 connection 直接写 {from:配置文件路径#键}（JDBC URL 也可以，账号密码在单独的键里时用 user / password 参数）。" +
+                          "键的写法：appsettings.json 用 ConnectionStrings:Default，web.config 写连接名，yml / properties 用 spring.datasource.password 这样的点分路径。" +
+                          "只能连本机、设备台账里的主机和内网地址，引用的文件必须在允许读取的目录内。");
+        }
+        else
+        {
+            sb.AppendLine("现场策略不允许自己指定数据库连接，只能查询下面列出的库。需要查其他库时，请运维在执行器的 executor.json 里配置 databases。");
+        }
+
+        sb.AppendLine();
+
+        foreach (DatabaseOptions db in snapshot.Databases)
         {
             sb.AppendLine($"## {db.Id}（{db.Type}，{(db.ReadOnlyAccount ? "只读账号" : "普通账号")}）");
             if (db.Description.Length > 0)
@@ -188,21 +230,22 @@ public sealed class DbListTool(ExecutorContext ctx) : ToolBase(
             sb.AppendLine();
         }
 
-        return Task.FromResult(sb.ToString());
+        return sb.ToString();
     }
 }
 
 public sealed class DbSchemaTool(ExecutorContext ctx) : ToolBase(
     "db_schema",
     "查看业务库的真实表结构（从数据库系统表读取，和现场版本一致）。不传 table 时列出表（可以用 keyword 按表名过滤）；传 table 时列出该表的字段、类型和是否可空。",
-    Schema.Object(
-        new Prop("database", "string", "业务库标识，见 db_list", Required: true),
+    Schema.Object(DbTarget.ConnectionProps.Concat(new[]
+    {
         new Prop("table", "string", "表名，可以写成 模式.表名（可选）"),
-        new Prop("keyword", "string", "按表名过滤（可选）")))
+        new Prop("keyword", "string", "按表名过滤（可选）"),
+    }).ToArray()))
 {
     public override async Task<string> ExecuteAsync(JsonObject args, CancellationToken ct)
     {
-        DatabaseOptions db = DbAccess.Find(ctx, Args.Required(args, "database"));
+        DatabaseOptions db = await DbTarget.ResolveAsync(ctx, args, ct);
         string? table = Args.Str(args, "table");
         string? keyword = Args.Str(args, "keyword");
         string type = db.Type.ToLowerInvariant();
@@ -265,14 +308,15 @@ public sealed class DbQueryTool(ExecutorContext ctx) : ToolBase(
     "db_query",
     "在业务库上执行一条 SELECT 查询（只能查，不能改）。写 SQL 前先用 db_schema 确认表名和字段名；只取需要的列，并加上 WHERE 条件和排序，避免全表扫描。" +
     "不允许 INTO、FOR UPDATE、存储过程、多条语句等；如果列名恰好是关键字，请用引号括起来。",
-    Schema.Object(
-        new Prop("database", "string", "业务库标识，见 db_list", Required: true),
+    Schema.Object(DbTarget.ConnectionProps.Concat(new[]
+    {
         new Prop("sql", "string", "一条 SELECT 语句，按该库的 SQL 方言书写", Required: true),
-        new Prop("max_rows", "integer", "最多返回多少行，默认 50，最多 200")))
+        new Prop("max_rows", "integer", "最多返回多少行，默认 50，最多 200"),
+    }).ToArray()))
 {
     public override async Task<string> ExecuteAsync(JsonObject args, CancellationToken ct)
     {
-        DatabaseOptions db = DbAccess.Find(ctx, Args.Required(args, "database"));
+        DatabaseOptions db = await DbTarget.ResolveAsync(ctx, args, ct);
         string sql = SqlGuard.Check(Args.Required(args, "sql"), db.DeniedTables);
         int maxRows = Args.Int(args, "max_rows", 50, 1, 200);
 
@@ -303,7 +347,7 @@ public sealed class DbTemplateTool(ExecutorContext ctx) : ToolBase(
 {
     public override async Task<string> ExecuteAsync(JsonObject args, CancellationToken ct)
     {
-        DatabaseOptions db = DbAccess.Find(ctx, Args.Required(args, "database"));
+        DatabaseOptions db = await ctx.Databases.FindAsync(Args.Required(args, "database"), ct);
         string name = Args.Required(args, "template");
         QueryTemplate template = db.Templates.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase))
             ?? throw new ToolException($"业务库 {db.Id} 没有模板“{name}”。可以先调用 db_list 查看。");

@@ -30,9 +30,13 @@ public static class PromptBuilder
         if (c.ExecutorOnline)
         {
             sb.AppendLine("- 现场工具（经现场执行器执行，输出已脱敏）：服务器状态、服务、进程、系统事件、日志和配置文件（read_file）、设备台账和设备在线情况。");
+            sb.AppendLine("- 文件：可以读这台机器上的日志和配置（密码、密钥等敏感文件除外）。不知道产品装在哪里时，先用 list_services / service_status 看服务的可执行文件路径，或者用 list_files（不传 dir）看盘符和常见位置，再逐层找。");
             if (c.HasDatabaseTools)
             {
                 sb.AppendLine("- 现场业务库（db_list / db_schema / db_query / db_template）：查流程状态、计算用到的原始数据。先 db_list 看有哪些库和现成的查询模板，有合适的模板优先用模板；自己写 SQL 前先用 db_schema 确认真实的表结构。");
+                sb.AppendLine("- db_list 里没有要查的库时，自己找连接信息再直接连接，不要说自己没有查库的能力：用 list_services / check_port 找数据库服务（应用和数据库常常不在同一台服务器），" +
+                              "用 list_files / read_file 在产品配置文件里找连接串，然后在 db_schema / db_query 里传 type 和 connection。" +
+                              "配置文件里的密码你看不到（已脱敏），连接串里的密码写成 {from:配置文件路径#键}，整个连接串都在配置文件里时 connection 直接写 {from:配置文件路径#键}，由执行器在现场替换。");
             }
         }
         else

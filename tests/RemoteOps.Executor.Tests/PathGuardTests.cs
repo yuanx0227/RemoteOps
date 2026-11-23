@@ -3,7 +3,7 @@ using RemoteOps.Executor.Tools;
 
 namespace RemoteOps.Executor.Tests;
 
-/// <summary>read_file / list_files 只能访问 allowedReadDirs 之内，且不能顺着符号链接或 junction 出去。</summary>
+/// <summary>read_file / list_files 的读取范围：默认整台机器，敏感路径黑名单始终拒绝；配置了 allowedReadDirs 时只能读这些目录。链接不能用来绕过。</summary>
 public sealed class PathGuardTests : IDisposable
 {
     private readonly TempDir _tmp = new();
@@ -63,11 +63,132 @@ public sealed class PathGuardTests : IDisposable
     }
 
     [Fact]
-    public void Rejects_everything_when_no_root_configured()
+    public void Without_allowed_roots_the_whole_machine_is_readable()
     {
         var guard = new PathGuard(new[] { "", "  " });
         Assert.Empty(guard.Roots);
-        Assert.Throws<ToolException>(() => guard.Check(Path.Combine(_logs, "app.log")));
+        Assert.Equal(_secret, guard.Check(_secret));
+        Assert.Equal(Path.Combine(_logs, "app.log"), guard.Check(Path.Combine(_logs, "app.log")));
+    }
+
+    // ---------- 敏感路径黑名单（不配置 allowedReadDirs 时同样生效） ----------
+
+    [Theory]
+    [InlineData("id_rsa")]
+    [InlineData("id_rsa.pub")]
+    [InlineData("id_ed25519")]
+    [InlineData("server.key")]
+    [InlineData("server.KEY")]
+    [InlineData("cert.pem")]
+    [InlineData("site.pfx")]
+    [InlineData("client.p12")]
+    [InlineData("keystore.jks")]
+    [InlineData("putty.ppk")]
+    [InlineData(".pgpass")]
+    [InlineData(".git-credentials")]
+    [InlineData("shadow")]
+    public void Rejects_key_and_credential_files_anywhere(string name)
+    {
+        string file = _tmp.File(Path.Combine("anywhere", "deep", name));
+        Assert.Throws<ToolException>(() => new PathGuard(Array.Empty<string>()).Check(file));
+    }
+
+    [Theory]
+    [InlineData(".ssh", "config")]
+    [InlineData(".ssh", "known_hosts")]
+    [InlineData(".gnupg", "pubring.kbx")]
+    [InlineData(".aws", "credentials")]
+    [InlineData("AppData/Roaming/Microsoft/Credentials", "ABC123")]
+    [InlineData("AppData/Roaming/Microsoft/Protect", "S-1-5-21")]
+    [InlineData("AppData/Local/Google/Chrome/User Data/Default", "Login Data")]
+    [InlineData("appdata/local/microsoft/edge/user data/Default", "Cookies")]
+    public void Rejects_sensitive_directories_anywhere(string dir, string file)
+    {
+        string path = _tmp.File(Path.Combine(new[] { "Users", "bob" }.Concat(dir.Split('/')).Append(file).ToArray()));
+        var guard = new PathGuard(Array.Empty<string>());
+        Assert.Throws<ToolException>(() => guard.Check(path));
+        Assert.Throws<ToolException>(() => guard.Check(Path.GetDirectoryName(path)!));
+    }
+
+    [Fact]
+    public void Ordinary_files_with_similar_names_are_allowed()
+    {
+        var guard = new PathGuard(Array.Empty<string>());
+        Assert.Equal(_tmp.File("keys.log"), guard.Check(_tmp.File("keys.log")));
+        Assert.Equal(_tmp.File(Path.Combine("ssh-logs", "a.log")), guard.Check(_tmp.File(Path.Combine("ssh-logs", "a.log"))));
+        Assert.Equal(_tmp.File("appsettings.json"), guard.Check(_tmp.File("appsettings.json")));
+    }
+
+    [Fact]
+    public void Blacklist_applies_inside_allowed_roots_too()
+    {
+        string key = _tmp.File(Path.Combine("logs", "backup", "id_rsa"));
+        Assert.Throws<ToolException>(() => Guard().Check(key));
+    }
+
+    [Fact]
+    public void Site_can_add_denied_dirs()
+    {
+        var guard = new PathGuard(Array.Empty<string>(), new[] { Path.GetDirectoryName(_secret)! });
+        Assert.Throws<ToolException>(() => guard.Check(_secret));
+        Assert.Equal(Path.Combine(_logs, "app.log"), guard.Check(Path.Combine(_logs, "app.log")));
+    }
+
+    [SkippableFact]
+    public void Windows_rejects_registry_hives_and_machine_keys()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows());
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var guard = new PathGuard(Array.Empty<string>());
+        Assert.Throws<ToolException>(() => guard.Check(Path.Combine(windows, "System32", "config", "SAM")));
+        Assert.Throws<ToolException>(() => guard.Check(Path.Combine(windows, "system32", "CONFIG", "SECURITY")));
+        Assert.Throws<ToolException>(() => guard.Check(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Microsoft", "Crypto", "RSA")));
+        Assert.Equal(Path.Combine(windows, "Logs", "CBS", "CBS.log"), guard.Check(Path.Combine(windows, "Logs", "CBS", "CBS.log")));
+    }
+
+    [SkippableFact]
+    public void Linux_rejects_shadow_and_process_environment()
+    {
+        Skip.If(OperatingSystem.IsWindows());
+        var guard = new PathGuard(Array.Empty<string>());
+        Assert.Throws<ToolException>(() => guard.Check("/etc/shadow"));
+        Assert.Throws<ToolException>(() => guard.Check("/etc/gshadow"));
+        Assert.Throws<ToolException>(() => guard.Check("/root/.ssh/authorized_keys"));
+        Assert.Throws<ToolException>(() => guard.Check("/home/ops/.ssh/id_rsa"));
+        Assert.Throws<ToolException>(() => guard.Check("/proc/1/environ"));
+        Assert.Throws<ToolException>(() => guard.Check("/proc/self/environ"));
+        Assert.Equal("/var/log/syslog", guard.Check("/var/log/syslog"));
+    }
+
+    [Fact]
+    public void Rejects_directory_link_pointing_into_blacklisted_dir()
+    {
+        // logs/keys -> Users/bob/.ssh：原路径看起来无害，真实路径在黑名单里。
+        string sshDir = Path.GetDirectoryName(_tmp.File(Path.Combine("Users", "bob", ".ssh", "config")))!;
+        string link = Path.Combine(_logs, "keys");
+        Links.CreateDirectoryLink(link, sshDir);
+
+        Assert.Throws<ToolException>(() => new PathGuard(Array.Empty<string>()).Check(Path.Combine(link, "config")));
+    }
+
+    [SkippableFact]
+    public void Rejects_file_link_pointing_to_private_key()
+    {
+        string key = _tmp.File(Path.Combine("certs", "server.key"));
+        string link = Path.Combine(_logs, "innocent.log");
+        Links.CreateFileLinkOrSkip(link, key);
+
+        Assert.Throws<ToolException>(() => new PathGuard(Array.Empty<string>()).Check(link));
+    }
+
+    [Fact]
+    public void Executor_config_file_is_never_readable()
+    {
+        string config = _tmp.File("executor.json", """{ "siteId": "s", "token": "secret-token" }""");
+        ExecutorOptions options = ExecutorOptions.Load(config);
+        var ctx = new ExecutorContext(options, new Inventory());
+
+        Assert.Throws<ToolException>(() => ctx.ReadDirs.Check(config));
     }
 
     [SkippableFact]
@@ -155,6 +276,31 @@ public sealed class PathGuardTests : IDisposable
 
         Assert.Contains("app.log", output);
         Assert.DoesNotContain("password.txt", output);
+    }
+
+    [Fact]
+    public async Task List_files_hides_blacklisted_files_and_dirs()
+    {
+        _tmp.File(Path.Combine("logs", "id_rsa"));
+        _tmp.File(Path.Combine("logs", ".ssh", "config"));
+        var tool = new ListFilesTool(Ctx.Create());
+
+        string output = await tool.ExecuteAsync(Ctx.Args(new { dir = _logs }), default);
+
+        Assert.Contains("app.log", output);
+        Assert.Contains("sub", output);
+        Assert.DoesNotContain("id_rsa", output);
+        Assert.DoesNotContain(".ssh", output);
+    }
+
+    [Fact]
+    public async Task List_files_without_dir_shows_disks_when_unrestricted()
+    {
+        string output = await new ListFilesTool(Ctx.Create()).ExecuteAsync(new System.Text.Json.Nodes.JsonObject(), default);
+        Assert.Contains("磁盘", output);
+
+        string restricted = await new ListFilesTool(Ctx.Create(new[] { _logs })).ExecuteAsync(new System.Text.Json.Nodes.JsonObject(), default);
+        Assert.Contains(_logs, restricted);
     }
 
     [Fact]

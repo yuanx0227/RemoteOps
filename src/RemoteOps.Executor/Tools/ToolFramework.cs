@@ -239,16 +239,12 @@ public static class ToolFactory
             new PingTool(ctx),
             new CheckPortTool(ctx),
             new ModbusReadTool(ctx),
+            // 数据库工具始终提供：没有可用的库时，db_list 会告诉 agent 该怎么配置，而不是让 agent 以为自己没有查库的能力。
+            new DbListTool(ctx),
+            new DbSchemaTool(ctx),
+            new DbQueryTool(ctx),
+            new DbTemplateTool(ctx),
         };
-
-        // 没有配置业务库的站点，不向云端声明数据库工具。
-        if (ctx.Options.Databases.Count > 0)
-        {
-            tools.Add(new DbListTool(ctx));
-            tools.Add(new DbSchemaTool(ctx));
-            tools.Add(new DbQueryTool(ctx));
-            tools.Add(new DbTemplateTool(ctx));
-        }
 
         return new ToolRegistry(
             tools,

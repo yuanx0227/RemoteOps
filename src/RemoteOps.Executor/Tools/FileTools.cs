@@ -5,23 +5,53 @@ namespace RemoteOps.Executor.Tools;
 
 public sealed class ListFilesTool(ExecutorContext ctx) : ToolBase(
     "list_files",
-    "列出允许读取的目录（日志目录、配置目录）；传入 dir 时列出该目录下最近修改的文件（含两级子目录，按修改时间倒序）。",
-    Schema.Object(new Prop("dir", "string", "要列出的目录（可选）。不传则返回允许读取的目录列表")))
+    "不传 dir 时，返回这台机器的盘符和常见的程序、日志位置；传入 dir 时列出它的子目录和最近修改的文件（含两级子目录，按修改时间倒序）。" +
+    "不知道产品装在哪里时，从这里开始找。",
+    Schema.Object(new Prop("dir", "string", "要列出的目录（可选）")))
 {
+    /// <summary>常见的程序和日志位置，只列出机器上实际存在的。</summary>
+    private static readonly string[] CommonPlaces = OperatingSystem.IsWindows()
+        ? new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            @"C:\inetpub\logs\LogFiles",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Logs"),
+        }
+        : new[] { "/opt", "/srv", "/usr/local", "/var/log", "/var/lib", "/home", "/data", "/app" };
+
     public override Task<string> ExecuteAsync(JsonObject args, CancellationToken ct)
     {
         string? dir = Args.Str(args, "dir");
         if (dir is null)
         {
-            return Task.FromResult(ctx.ReadDirs.Roots.Count == 0
-                ? "执行器没有配置任何允许读取的目录（executor.json 的 allowedReadDirs）。"
-                : "允许读取的目录：\n" + string.Join('\n', ctx.ReadDirs.Roots));
+            return Task.FromResult(Overview());
         }
 
         string full = ctx.ReadDirs.Check(dir);
         if (!Directory.Exists(full))
         {
             throw new ToolException($"目录不存在：{full}");
+        }
+
+        var sb = new StringBuilder();
+        List<string> subdirs = new DirectoryInfo(full)
+            .EnumerateDirectories("*", new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.System })
+            .Select(d => d.FullName)
+            .Where(ctx.ReadDirs.IsAllowed)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .Take(80)
+            .ToList();
+        if (subdirs.Count > 0)
+        {
+            sb.AppendLine($"子目录（{subdirs.Count} 个{(subdirs.Count == 80 ? "，只显示前 80 个" : "")}）：");
+            foreach (string d in subdirs)
+            {
+                sb.AppendLine("  " + d + Path.DirectorySeparatorChar);
+            }
+
+            sb.AppendLine();
         }
 
         var enumeration = new EnumerationOptions
@@ -36,15 +66,17 @@ public sealed class ListFilesTool(ExecutorContext ctx) : ToolBase(
             .EnumerateFiles("*", enumeration)
             .Take(5000)
             .OrderByDescending(f => f.LastWriteTime)
+            .Where(f => ctx.ReadDirs.IsAllowed(f.FullName)) // 黑名单里的文件（私钥、凭据等）不列出
             .Take(60)
             .ToList();
 
         if (files.Count == 0)
         {
-            return Task.FromResult($"目录 {full} 下没有文件。");
+            sb.AppendLine($"目录 {full} 及两级子目录下没有文件。");
+            return Task.FromResult(sb.ToString());
         }
 
-        var sb = new StringBuilder();
+        sb.AppendLine("最近修改的文件：");
         sb.AppendLine("修改时间             大小        路径");
         foreach (FileInfo f in files)
         {
@@ -52,6 +84,38 @@ public sealed class ListFilesTool(ExecutorContext ctx) : ToolBase(
         }
 
         return Task.FromResult(sb.ToString());
+    }
+
+    private string Overview()
+    {
+        var sb = new StringBuilder();
+        if (ctx.ReadDirs.Roots.Count > 0)
+        {
+            sb.AppendLine("现场只允许读取这些目录（executor.json 的 allowedReadDirs）：");
+            foreach (string root in ctx.ReadDirs.Roots)
+            {
+                sb.AppendLine("  " + root);
+            }
+
+            return sb.ToString();
+        }
+
+        sb.AppendLine("可以读取这台机器上的文件（密码、密钥、凭据等敏感文件除外）。");
+        sb.AppendLine("磁盘：");
+        foreach (DriveInfo d in DriveInfo.GetDrives().Where(d => d.IsReady && d.DriveType is DriveType.Fixed or DriveType.Network))
+        {
+            string space = $"剩余 {FormatSize(d.AvailableFreeSpace)} / 共 {FormatSize(d.TotalSize)}";
+            sb.AppendLine($"  {d.RootDirectory.FullName}  {space}");
+        }
+
+        sb.AppendLine("常见的程序和日志位置：");
+        foreach (string p in CommonPlaces.Where(p => p.Length > 0 && Directory.Exists(p)).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            sb.AppendLine("  " + p);
+        }
+
+        sb.AppendLine("找产品的日志和配置时，可以先用 list_services / service_status 看服务的可执行文件路径，再列出它所在的目录。");
+        return sb.ToString();
     }
 
     private static string FormatSize(long bytes) => bytes switch

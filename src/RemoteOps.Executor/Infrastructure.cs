@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using RemoteOps.Executor.Tools;
 using RemoteOps.Protocol;
 
 namespace RemoteOps.Executor;
@@ -27,7 +28,8 @@ public sealed class ExecutorContext
         Options = options;
         Inventory = inventory;
         Runner = new CommandRunner(TimeSpan.FromSeconds(options.CommandTimeoutSeconds));
-        ReadDirs = new PathGuard(options.AllowedReadDirs);
+        ReadDirs = new PathGuard(options.AllowedReadDirs, options.DeniedReadDirs.Append(options.ConfigFile ?? ""));
+        Databases = new DatabaseCatalog(options);
         FileEncoding = Encoding.GetEncoding(options.FileEncoding);
     }
 
@@ -35,6 +37,7 @@ public sealed class ExecutorContext
     public Inventory Inventory { get; }
     public CommandRunner Runner { get; }
     public PathGuard ReadDirs { get; }
+    public DatabaseCatalog Databases { get; }
     public Encoding FileEncoding { get; }
 
     /// <summary>把 agent 给出的目标（设备 ID、设备地址或内网 IP）解析成主机地址。</summary>
@@ -171,58 +174,6 @@ public sealed class CommandRunner(TimeSpan timeout)
         catch (OperationCanceledException)
         {
             return "";
-        }
-    }
-}
-
-/// <summary>
-/// 限制文件访问只能落在允许的目录内。
-/// Path.GetFullPath 不解析符号链接，所以除了比较路径前缀，还要检查允许目录以下的每一级是不是链接：
-/// 否则 /var/log/x -> /etc 这样的目录链接就能读到允许范围外的文件。允许目录本身是配置项，可以是链接。
-/// </summary>
-public sealed class PathGuard
-{
-    private static readonly StringComparison Cmp =
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-    private readonly List<string> _roots;
-
-    public PathGuard(IEnumerable<string> roots)
-    {
-        _roots = roots
-            .Where(r => !string.IsNullOrWhiteSpace(r))
-            .Select(r => Path.TrimEndingDirectorySeparator(Path.GetFullPath(r)))
-            .ToList();
-    }
-
-    public IReadOnlyList<string> Roots => _roots;
-
-    public string Check(string path)
-    {
-        string full = Path.GetFullPath(path);
-        foreach (string root in _roots)
-        {
-            if (full.Equals(root, Cmp) || full.StartsWith(root + Path.DirectorySeparatorChar, Cmp))
-            {
-                RejectLinksBelow(root, full);
-                return full;
-            }
-        }
-
-        throw new ToolException($"路径不在允许读取的目录内：{path}。可以先调用 list_files 查看允许的目录。");
-    }
-
-    private static void RejectLinksBelow(string root, string full)
-    {
-        for (string? current = full;
-             current is not null && current.Length > root.Length;
-             current = Path.GetDirectoryName(current))
-        {
-            FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
-            if (info.Exists && info.LinkTarget is not null)
-            {
-                throw new ToolException($"出于安全考虑，不访问符号链接（或 junction）：{current}");
-            }
         }
     }
 }

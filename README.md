@@ -107,9 +107,13 @@ dotnet test
 
 3. **修改现场的 `executor.json`**（这就是本地策略，云端改不了）：
    - `siteId`、`token`、`cloudUrl`
-   - `allowedReadDirs`：允许读取的日志目录和**配置目录**
+   - `allowedReadDirs`（可选）：不配置时 agent 可以读整台机器的文件（敏感路径除外）；配置了就只能读这些目录，给要求严格的站点用
+   - `deniedReadDirs`（可选）：在内置黑名单之外，再禁止读取的目录或文件
    - `productVersionFile` 或 `productVersionAssembly`：现场产品版本号的来源，云端据此读取对应版本的源码
    - `databases`：业务库连接、禁止查询的表、研发写好的查询模板。推荐只读账号；普通账号也能用，但执行器只做语句检查（ADR-0007）
+   - `autoDiscoverDatabases`（默认 `true`）：Windows 上自动发现本机 SQL Server 实例里的库，用执行器自己的 Windows 账号连接，不需要配置。执行器账号权限越大，agent 能读到的就越多（仍然只能 SELECT）；不想让 agent 查本机库，或要用只读账号，就设为 `false` 并在 `databases` 里配置
+   - `allowAgentDbConnect`（默认 `true`）：允许 agent 自己找数据库并直接连接，不用事先配置，包括在另一台服务器上的库。agent 用 `list_services`、`check_port`、`read_file` 找到数据库和产品配置文件，在 `db_schema` / `db_query` 里传连接串；配置文件里的密码它看不到（已脱敏），只能写成引用 `{from:文件路径#键}`，由执行器在现场读文件替换，密码不经过 agent 和云端。限制：只能连本机、设备台账里的主机和内网地址（主机名解析后也必须是内网地址）；引用的文件和 `read_file` 受同样的读取限制；连接串里不能用 `AttachDbFilename`、`AllowLoadLocalInfile` 这类选项；已配置库的禁止表对自己指定的连接同样生效。用的是产品自己的账号（通常可读写），这时防护只有语句检查；对数据敏感的站点设为 `false`，只配只读账号
+   - `databases[].connectionString` 里同样可以用 `{from:文件路径#键}` 引用产品配置（`appsettings.json` 用 `ConnectionStrings:Default`，`web.config` 写连接名，`application.yml` / `.properties` 用 `spring.datasource.password` 这样的点分路径；引用的值可以是完整连接串或 JDBC URL）。配置里的密码是加密的（`ENC(...)`）时读不了，只能直接写
 4. 按现场实际情况填写 `devices.json`。**台账越全，agent 越准**。备注里尽量写清寄存器含义、上级网关、常见故障。
 5. 跨项目的排障经验、站点说明写进 `src/RemoteOps.Cloud/knowledge/`。和版本有关的内容（错误码、配置项、流程状态、计算公式）请研发写进产品仓库的研发文档目录。
 6. 现阶段直接在前台运行执行器。注册成系统服务（systemd / Windows Service）以后再做。
@@ -133,14 +137,14 @@ dotnet test
 | `service_status` | 单个服务详情 | 服务名白名单字符校验，不允许以 `-` 开头 |
 | `top_processes` | 内存或 CPU 占用最高的进程 | 只读 .NET API |
 | `system_events` | journalctl / Windows 事件日志 | 参数白名单校验 |
-| `list_files` | 列出允许目录内的文件 | 只能访问 `allowedReadDirs` |
-| `read_file` | 读日志末尾、按关键字搜索、按行读配置文件 | 只能访问 `allowedReadDirs`，路径中任何一级是符号链接或 junction 都拒绝 |
+| `list_files` | 不传目录时列出盘符和常见的程序、日志位置；传目录时列出子目录和最近修改的文件 | 读取范围同 `read_file`，黑名单里的文件不列出 |
+| `read_file` | 读日志末尾、按关键字搜索、按行读配置文件 | 默认整台机器可读，敏感路径黑名单始终拒绝（原路径和顺着链接解析后的真实路径都检查）；配置了 `allowedReadDirs` 时只能读这些目录，且目录以下不能有链接 |
 | `list_devices` | 查设备台账 | — |
 | `ping` | 批量 ping | 只能访问台账设备或内网 IP |
 | `check_port` | TCP 端口连通性 | 只能访问台账设备或内网 IP |
 | `modbus_read` | 读保持或输入寄存器（功能码 03/04） | 只能读台账里 `allowDirect=true` 的设备，同一设备限频 |
-| `db_list` | 业务库和查询模板 | 只有配置了 `databases` 才提供数据库工具 |
-| `db_schema` | 真实的表结构 | 只查系统表，名称做字符校验 |
+| `db_list` | 业务库和查询模板 | 包括 `databases` 里配置的库和自动发现的本机 SQL Server 库；没有可用的库时提示怎么配置 |
+| `db_schema` | 真实的表结构 | 只查系统表，名称做字符校验；可以用 `db_list` 里的库，也可以自己指定连接（见 `allowAgentDbConnect`） |
 | `db_query` | 执行一条 SELECT | 语句检查：单条 SELECT/WITH，禁止写操作、加锁、危险函数、禁止的表；限制行数和超时 |
 | `db_template` | 执行研发写好的查询模板 | 参数化查询 |
 
@@ -151,6 +155,18 @@ dotnet test
 | `code_list` | 列出现场版本代码仓库的目录 |
 | `code_search` | 在现场版本的源码和研发文档里搜索 |
 | `code_read` | 读取源码或研发文档，带行号 |
+
+### 读文件的范围和风险（ADR-0008）
+
+默认 agent 能读整台机器的文件，不用事先配置目录。始终拒绝的敏感路径：
+
+- Linux：`/etc/shadow`、`/etc/gshadow`、`/etc/ssh`、`/etc/ssl/private`、`/proc/*/environ` 等
+- Windows：`System32\config`（SAM、SYSTEM、SECURITY）、`ProgramData\Microsoft\Crypto`、用户目录下的凭据、DPAPI 密钥、浏览器配置
+- 任何位置：`.ssh`、`.gnupg`、`.aws` 等目录，私钥和证书文件（`*.pem`、`*.key`、`*.pfx`、`*.p12`、`id_rsa*`、`id_ed25519*` 等），以及执行器自己的 `executor.json`
+
+读到的内容上传前还会脱敏（密码、令牌、私钥等），作为兜底。
+
+**风险**：如果云端被攻破，攻击者能让 agent 读到黑名单以外的任何文件。内容经过脱敏，但不保证干净（例如业务数据、自定义格式的密钥）。对数据敏感的站点，建议配置 `allowedReadDirs`，只开放日志和配置目录。
 
 每次现场工具调用都会在执行器本地写一行审计日志（`audit.log`）；云端把每个 case 的提问、工具调用和结论都存在数据库里。
 
