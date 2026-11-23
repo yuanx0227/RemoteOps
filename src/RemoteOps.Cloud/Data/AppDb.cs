@@ -10,6 +10,10 @@ public sealed class User
     public string DisplayName { get; set; } = "";
     public string PasswordHash { get; set; } = "";
     public bool IsAdmin { get; set; }
+
+    /// <summary>能否批准 agent 提出的变更（管理员总是可以）。还要有该站点的权限。</summary>
+    public bool CanApproveChanges { get; set; }
+
     public bool Disabled { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public List<UserSite> Sites { get; set; } = new();
@@ -184,6 +188,67 @@ public static class CaseEventKind
 
     /// <summary>结案后从真实根因提炼出的记忆（排查中 agent 记下的走普通工具事件）。</summary>
     public const string Memory = "memory";
+
+    /// <summary>变更请求的最新状态（提出、确认、执行结果……每次变化记一条，Web 端按请求 ID 取最新的）。</summary>
+    public const string Change = "change";
+}
+
+public static class ChangeStatus
+{
+    /// <summary>等待运维确认。</summary>
+    public const string Pending = "pending";
+
+    /// <summary>运维已确认，正在执行。</summary>
+    public const string Approved = "approved";
+
+    /// <summary>执行成功。</summary>
+    public const string Executed = "executed";
+
+    /// <summary>执行出错。</summary>
+    public const string Failed = "failed";
+
+    /// <summary>执行器拒绝（前置条件不满足、超过频率上限、签名不对等）。</summary>
+    public const string Denied = "denied";
+
+    public const string Rejected = "rejected";
+    public const string Expired = "expired";
+}
+
+/// <summary>
+/// agent 提出的一次变更（docs/adr/0010）。运维确认后由云端签名、执行器验签执行；全过程留在这张表和 case 事件里。
+/// </summary>
+public sealed class ChangeRequest
+{
+    public long Id { get; set; }
+    public long CaseId { get; set; }
+    public int SiteId { get; set; }
+    public string Tool { get; set; } = "";
+
+    /// <summary>参数（JSON 对象），确认后原样签名下发。</summary>
+    public string Args { get; set; } = "{}";
+
+    /// <summary>agent 给出的理由。</summary>
+    public string Reason { get; set; } = "";
+
+    public string Status { get; set; } = ChangeStatus.Pending;
+
+    /// <summary>提问的运维（agent 替谁提出的）。</summary>
+    public int RequestedById { get; set; }
+
+    public DateTime RequestedAt { get; set; } = DateTime.UtcNow;
+
+    public int? DecidedById { get; set; }
+    public User? DecidedBy { get; set; }
+    public DateTime? DecidedAt { get; set; }
+
+    /// <summary>下发给执行器的调用 ID（签名里也有），和执行器本地审计对应。</summary>
+    public string? CallId { get; set; }
+
+    public string? Output { get; set; }
+    public DateTime? FinishedAt { get; set; }
+
+    /// <summary>结果（拒绝、过期、执行结果）是否已经告诉 agent。</summary>
+    public bool Notified { get; set; }
 }
 
 public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
@@ -194,6 +259,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
     public DbSet<Case> Cases => Set<Case>();
     public DbSet<CaseEvent> CaseEvents => Set<CaseEvent>();
     public DbSet<Memory> Memories => Set<Memory>();
+    public DbSet<ChangeRequest> ChangeRequests => Set<ChangeRequest>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -250,6 +316,21 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
             e.HasOne(x => x.UpdatedBy).WithMany().HasForeignKey(x => x.UpdatedById).OnDelete(DeleteBehavior.SetNull);
             // case 删除后记忆保留，只是不再能追溯来源。
             e.HasOne<Case>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        b.Entity<ChangeRequest>(e =>
+        {
+            e.ToTable("change_requests");
+            e.Property(x => x.Args).HasColumnType("jsonb");
+            e.Property(x => x.Tool).HasMaxLength(64);
+            e.Property(x => x.Status).HasMaxLength(16);
+            e.Property(x => x.CallId).HasMaxLength(32);
+            e.HasIndex(x => new { x.CaseId, x.Status });
+            e.HasIndex(x => new { x.Status, x.RequestedAt });
+            e.HasOne<Case>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<Site>().WithMany().HasForeignKey(x => x.SiteId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<User>().WithMany().HasForeignKey(x => x.RequestedById).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.DecidedBy).WithMany().HasForeignKey(x => x.DecidedById).OnDelete(DeleteBehavior.SetNull);
         });
     }
 }

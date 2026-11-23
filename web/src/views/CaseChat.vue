@@ -69,7 +69,11 @@
             </div>
 
             <template v-else>
-              <div v-if="t.user" class="msg user">
+              <div v-if="t.user?.data.changeId" class="auto-note">
+                <el-icon><Operation /></el-icon>
+                <span>变更 #{{ t.user.data.changeId }} 有了结果，agent 接着验证</span>
+              </div>
+              <div v-else-if="t.user" class="msg user">
                 <div class="user-bubble">{{ t.user.data.text }}</div>
               </div>
 
@@ -83,6 +87,9 @@
                     <span>{{ t.error.data.text }}</span>
                   </div>
                   <div v-if="!t.answer && !t.error && !isLive(i)" class="muted">（本轮没有给出结论）</div>
+
+                  <ChangeCard v-for="cid in t.changes" :key="cid" :change="changeLatest[cid]" :case-id="props.id"
+                    :site-name="kase.site.name" :case-open="kase.status === 'open'" :running="running" />
 
                   <div v-for="m in t.memories" :key="m.id" class="memory-note">
                     <el-icon><Collection /></el-icon>
@@ -111,7 +118,7 @@
             <span>这个排查已结案，不能继续追问。</span>
             <el-button type="primary" link @click="router.push('/cases')">新建排查</el-button>
           </div>
-          <div class="disclaimer">agent 只读排查，结论请运维确认后再处理</div>
+          <div class="disclaimer">agent 只读排查；它提出的变更要你确认后才会执行</div>
         </div>
       </footer>
     </template>
@@ -147,13 +154,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { CircleCheck, Collection, CopyDocument, MoreFilled, WarningFilled } from '@element-plus/icons-vue'
+import { CircleCheck, Collection, CopyDocument, MoreFilled, Operation, WarningFilled } from '@element-plus/icons-vue'
 import { api, formatSeconds, formatTime, ratingText, ratingType } from '../api'
 import { caseStore, loadCases } from '../caseStore'
 import { copyText } from '../markdown'
 import Composer from '../components/Composer.vue'
 import MarkdownView from '../components/MarkdownView.vue'
 import ToolSteps from '../components/ToolSteps.vue'
+import ChangeCard from '../components/ChangeCard.vue'
 import SidebarToggle from '../components/SidebarToggle.vue'
 import { shell } from '../shell'
 
@@ -185,12 +193,21 @@ const composer = ref(null)
 let stickToBottom = true
 let source = null
 
-/** 把事件流按「一次提问 → 若干工具调用 → 回答」分成轮次。 */
+/** 每个变更请求的最新状态（提出、确认、执行结果各记一条事件，取最后一条）。 */
+const changeLatest = computed(() => {
+  const latest = {}
+  for (const e of events.value) if (e.kind === 'change') latest[e.data.id] = e.data
+  return latest
+})
+
+/** 把事件流按「一次提问 → 若干工具调用 → 回答」分成轮次。变更卡片放在提出它的那一轮，之后的状态变化原地更新。 */
 const turns = computed(() => {
   const out = []
+  const placed = new Set()
   let cur = null
   for (const e of events.value) {
     if (e.kind === 'progress' || e.kind === 'title') continue
+    if (e.kind === 'change' && placed.has(e.data.id)) continue
     if (e.kind === 'memory') {
       // 结案后从真实根因提炼出的记忆，跟在结案记录后面显示。
       out.push({ id: e.id, learned: e })
@@ -203,11 +220,15 @@ const turns = computed(() => {
       continue
     }
     if (e.kind === 'user' || !cur) {
-      cur = { id: e.id, user: e.kind === 'user' ? e : null, steps: [], memories: [], answer: null, error: null }
+      cur = { id: e.id, user: e.kind === 'user' ? e : null, steps: [], memories: [], changes: [], answer: null, error: null }
       out.push(cur)
       if (e.kind === 'user') continue
     }
-    if (e.kind === 'tool') {
+    if (e.kind === 'change') {
+      placed.add(e.data.id)
+      cur.changes.push(e.data.id)
+    }
+    else if (e.kind === 'tool') {
       cur.steps.push(e)
       if (e.data.name?.startsWith('memory_') && e.data.status === 'ok') cur.memories.push(e)
     }
@@ -479,6 +500,14 @@ onBeforeUnmount(() => source?.close())
 }
 .error-box .el-icon {
   margin-top: 3px;
+}
+.auto-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-muted);
 }
 .memory-note {
   display: flex;

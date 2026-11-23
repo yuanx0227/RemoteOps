@@ -124,6 +124,8 @@ public static class Validate
     public static string Name(string value, string what) =>
         NameRegex.IsMatch(value) ? value : throw new ToolException($"{what}包含不允许的字符：{value}");
 
+    public static bool IsName(string? value) => value is not null && NameRegex.IsMatch(value);
+
     public static string Source(string value, string what) =>
         SourceRegex.IsMatch(value) ? value : throw new ToolException($"{what}包含不允许的字符：{value}");
 }
@@ -138,16 +140,22 @@ public sealed class ToolRegistry
     private readonly Redactor _redactor;
     private readonly int _maxOutputChars;
     private readonly AuditLog _audit;
+    private readonly ApprovalVerifier? _approvals;
 
-    public ToolRegistry(IEnumerable<ITool> tools, Redactor redactor, int maxOutputChars, AuditLog audit)
+    /// <param name="approvals">验证运维确认的签名；为 null 时拒绝一切变更。</param>
+    public ToolRegistry(IEnumerable<ITool> tools, Redactor redactor, int maxOutputChars, AuditLog audit, ApprovalVerifier? approvals = null)
     {
         _tools = tools.ToDictionary(t => t.Definition.Name, StringComparer.Ordinal);
         _redactor = redactor;
         _maxOutputChars = maxOutputChars;
         _audit = audit;
+        _approvals = approvals;
     }
 
     public List<ToolDefinition> Definitions => _tools.Values.Select(t => t.Definition).ToList();
+
+    /// <summary>审批公钥的指纹，连接云端时上报；没有配置公钥时为 null。</summary>
+    public string? ApprovalKeyFingerprint => _approvals?.Fingerprint;
 
     public async Task<Envelope> ExecuteAsync(Envelope call, CancellationToken ct)
     {
@@ -160,13 +168,14 @@ public sealed class ToolRegistry
             status = ToolStatus.Denied;
             output = $"未知工具：{call.Tool}";
         }
-        else if (tool.Definition.Risk != RiskLevel.ReadOnly)
+        else if (tool.Definition.Risk != RiskLevel.ReadOnly
+                 && (_approvals is null
+                     ? "本执行器没有配置审批公钥（executor.json 的 changes.approvalPublicKey），不接受任何变更。"
+                     : _approvals.Check(call, DateTimeOffset.UtcNow)) is { } rejected)
         {
-            // 在 approval 的签名校验实现之前（二期），云端发来的 approval 不可信：云端被攻破时可以随便伪造一个。
-            // 所以变更类工具一律拒绝，不看 approval。
-            // TODO 二期：校验 approval 的签名和有效期，并执行工具声明的前置条件检查，通过后才执行。
+            // 变更必须带云端签名的运维确认，并且和这次调用完全一致（docs/adr/0010）。前置条件由工具自己检查。
             status = ToolStatus.Denied;
-            output = "执行器当前只允许只读操作，变更需要运维人员在现场执行。";
+            output = rejected;
         }
         else
         {
@@ -174,6 +183,11 @@ public sealed class ToolRegistry
             {
                 output = await tool.ExecuteAsync(call.Args ?? new JsonObject(), ct);
                 status = ToolStatus.Ok;
+            }
+            catch (ToolDeniedException ex)
+            {
+                status = ToolStatus.Denied;
+                output = ex.Message;
             }
             catch (ToolException ex)
             {
@@ -206,6 +220,7 @@ public sealed class ToolRegistry
             tool = call.Tool,
             args = call.Args,
             approvedBy = call.Approval?.By,
+            caseId = call.Approval?.CaseId,
             status,
             durationMs = stopwatch.ElapsedMilliseconds,
             outputChars = output.Length,
@@ -246,10 +261,25 @@ public static class ToolFactory
             new DbTemplateTool(ctx),
         };
 
+        // 变更工具只在配置了审批公钥和可重启的服务时才声明；没声明的工具 agent 看不到，云端发来也是「未知工具」。
+        ChangeOptions changes = ctx.Options.Changes;
+        ApprovalVerifier? approvals = string.IsNullOrWhiteSpace(changes.ApprovalPublicKey)
+            ? null
+            : new ApprovalVerifier(changes.ApprovalPublicKey, ctx.Options.SiteId);
+        if (changes.Enabled)
+        {
+            tools.Add(new RestartServiceTool(ctx));
+        }
+        else if (changes.RestartableServices.Count > 0)
+        {
+            Log.Warn("配置了 changes.restartableServices，但没有配置 changes.approvalPublicKey，变更功能不启用");
+        }
+
         return new ToolRegistry(
             tools,
             new Redactor(ctx.Options.ExtraRedactions),
             ctx.Options.MaxOutputChars,
-            new AuditLog(ctx.Options.Resolve(ctx.Options.AuditLogFile)));
+            new AuditLog(ctx.Options.Resolve(ctx.Options.AuditLogFile)),
+            approvals);
     }
 }

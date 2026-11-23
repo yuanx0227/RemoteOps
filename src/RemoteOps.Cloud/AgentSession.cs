@@ -9,6 +9,9 @@ namespace RemoteOps.Cloud;
 /// <summary>agent 在一轮排查里发出的事件，由调用方持久化并推送给 Web 端。</summary>
 public delegate Task EmitEvent(string kind, object data);
 
+/// <summary>agent 调用变更类工具时不直接执行，而是提交给运维确认；返回给 agent 的工具结果。</summary>
+public delegate Task<(string Status, string Output)> RequestChange(string tool, JsonObject args, CancellationToken ct);
+
 /// <summary>一轮排查的结果统计。</summary>
 public sealed record TurnStats(int ToolCalls, double Seconds);
 
@@ -24,7 +27,8 @@ public sealed class AgentSession(
     string systemPrompt,
     IReadOnlyList<ToolDefinition> executorTools,
     IReadOnlyList<ICloudTool> cloudTools,
-    EmitEvent emit)
+    EmitEvent emit,
+    RequestChange requestChange)
 {
     private const int MaxCloudOutputChars = 8000;
 
@@ -45,6 +49,7 @@ public sealed class AgentSession(
         JsonArray tools = BuildTools();
         _toolsChars = ContextManager.Size(tools);
         Dictionary<string, ICloudTool> cloud = cloudTools.ToDictionary(t => t.Name);
+        HashSet<string> changeTools = executorTools.Where(t => t.Risk == RiskLevel.Change).Select(t => t.Name).ToHashSet();
         int maxRounds = llmOptions.MaxToolRounds;
 
         for (int round = 0; ; round++)
@@ -116,6 +121,12 @@ public sealed class AgentSession(
                     {
                         source = "云端";
                         (status, result) = await RunCloudToolAsync(tool, args, ct);
+                    }
+                    else if (changeTools.Contains(name))
+                    {
+                        // 变更不在这里执行：记成待确认的请求，运维在界面上确认后才签名下发。
+                        source = "现场";
+                        (status, result) = await requestChange(name, args, ct);
                     }
                     else
                     {

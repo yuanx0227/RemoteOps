@@ -35,20 +35,21 @@ public sealed class CaseService(
     KnowledgeStore knowledge,
     CodeSnapshotService code,
     CaseEventBus bus,
+    CaseEventWriter events,
     MemoryStore memory,
+    ChangeStore changes,
+    ApprovalSigner signer,
     ILogger<CaseService> logger)
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
-    {
-        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
-
     private readonly ConcurrentDictionary<long, CancellationTokenSource> _running = new();
 
     public bool IsRunning(long caseId) => _running.ContainsKey(caseId);
 
-    /// <summary>提交一个问题，agent 在后台运行。同一个 case 同时只能有一轮在跑，返回 false 表示正在运行。</summary>
-    public async Task<bool> AskAsync(long caseId, int userId, string question)
+    /// <summary>
+    /// 提交一个问题，agent 在后台运行。同一个 case 同时只能有一轮在跑，返回 false 表示正在运行。
+    /// changeId：这一轮是变更执行后自动开的验证，question 是给 agent 的执行结果，界面上不显示成运维的提问。
+    /// </summary>
+    public async Task<bool> AskAsync(long caseId, int userId, string question, long? changeId = null)
     {
         var cts = new CancellationTokenSource();
         if (!_running.TryAdd(caseId, cts))
@@ -59,7 +60,7 @@ public sealed class CaseService(
 
         try
         {
-            await EmitAsync(caseId, CaseEventKind.User, new { text = question, userId });
+            await EmitAsync(caseId, CaseEventKind.User, new { text = question, userId, changeId });
         }
         catch
         {
@@ -129,6 +130,7 @@ public sealed class CaseService(
             .SetProperty(c => c.FailureReason, rating == CaseRating.Correct ? null : failureReason)
             .SetProperty(c => c.RootCause, rootCause)
             .SetProperty(c => c.CloseNote, note));
+        await changes.ExpireCaseAsync(caseId);
         await EmitAsync(caseId, CaseEventKind.Closed, new { userId, rating, failureReason, rootCause, note });
         if (rating is CaseRating.Wrong or CaseRating.Partial && !string.IsNullOrWhiteSpace(rootCause))
         {
@@ -210,6 +212,15 @@ public sealed class CaseService(
             productVersion = connection?.ProductVersion ?? @case.ProductVersion;
 
             List<ToolDefinition> executorTools = connection?.Tools ?? new();
+            // 执行器没配审批公钥、或者和云端的不一致时，变更工具发过去也会被拒绝，干脆不给 agent。
+            bool canChange = ChangeAvailability.Of(connection, signer) == ChangeAvailability.Enabled;
+            if (!canChange)
+            {
+                executorTools = executorTools.Where(t => t.Risk == RiskLevel.ReadOnly).ToList();
+            }
+
+            // 上次提问以后变更请求有了结果（被拒绝、过期等），先告诉 agent。
+            question = await changes.TakeNoticesAsync(caseId, cts.Token) + question;
             var cloudTools = new List<ICloudTool>();
             if (!string.IsNullOrWhiteSpace(site.RepoUrl))
             {
@@ -234,11 +245,13 @@ public sealed class CaseService(
                 HasDatabaseTools: executorTools.Any(t => t.Name == "db_query"),
                 productVersion,
                 HasCodeTools: hasCodeTools,
-                Memories: await memory.LoadForPromptAsync(site.Id, cts.Token)));
+                Memories: await memory.LoadForPromptAsync(site.Id, cts.Token),
+                HasChangeTools: canChange));
 
             var agent = new AgentSession(
                 hub, llm, LlmFor(site), site, prompt, executorTools, cloudTools,
-                (kind, data) => EmitAsync(caseId, kind, data));
+                (kind, data) => EmitAsync(caseId, kind, data),
+                (tool, args, ct) => changes.RequestAsync(caseId, site, userId, tool, args, ct));
             stats = await agent.RunAsync(history, question, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
@@ -299,16 +312,7 @@ public sealed class CaseService(
         };
     }
 
-    private async Task EmitAsync(long caseId, string kind, object data)
-    {
-        await using (AppDb db = await dbFactory.CreateDbContextAsync())
-        {
-            db.CaseEvents.Add(new CaseEvent { CaseId = caseId, Kind = kind, Data = JsonSerializer.Serialize(data, Json) });
-            await db.SaveChangesAsync();
-        }
-
-        bus.Publish(caseId);
-    }
+    private Task EmitAsync(long caseId, string kind, object data) => events.EmitAsync(caseId, kind, data);
 
     private async Task SafeEmitAsync(long caseId, string kind, object data)
     {
@@ -323,16 +327,25 @@ public sealed class CaseService(
     }
 }
 
-/// <summary>每小时关闭一次长时间没有活动的 case。</summary>
-public sealed class CaseIdleCloser(CaseService cases, ILogger<CaseIdleCloser> logger) : BackgroundService
+/// <summary>定时作废过期的变更请求、关闭长时间没有活动的 case。</summary>
+public sealed class CaseIdleCloser(CaseService cases, ChangeStore changes, ILogger<CaseIdleCloser> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromHours(1));
+        // 每 5 分钟作废一次过期的变更请求（界面上及时显示「已过期」），每小时关闭一次长时间没有活动的 case。
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(5));
+        DateTime nextIdleCheck = DateTime.MinValue;
         do
         {
             try
             {
+                await changes.ExpireStaleAsync(stoppingToken);
+                if (DateTime.UtcNow < nextIdleCheck)
+                {
+                    continue;
+                }
+
+                nextIdleCheck = DateTime.UtcNow.AddHours(1);
                 await cases.CloseIdleAsync(stoppingToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

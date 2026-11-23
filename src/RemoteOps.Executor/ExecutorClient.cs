@@ -8,7 +8,7 @@ namespace RemoteOps.Executor;
 /// <summary>主动连接云端（只出站），断线后指数退避重连，接收工具调用并返回结果。</summary>
 public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registry)
 {
-    public const string Version = "0.1.0";
+    public const string Version = "0.2.0";
 
     public async Task RunAsync(CancellationToken ct)
     {
@@ -71,6 +71,7 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
             Os = RuntimeInformation.OSDescription,
             Tools = registry.Definitions,
             ProductVersion = ProductVersionReader.Read(options),
+            ApprovalKeyFingerprint = registry.ApprovalKeyFingerprint,
         }, ct);
 
         Envelope? ack = await channel.ReceiveAsync(ct);

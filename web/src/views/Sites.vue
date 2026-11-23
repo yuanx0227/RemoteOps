@@ -4,6 +4,7 @@
       <h1 class="page-title">站点管理</h1>
       <span class="spacer" />
       <el-button @click="load">刷新</el-button>
+      <el-button @click="showKey">审批公钥</el-button>
       <el-button type="primary" @click="openEdit(null)">新建站点</el-button>
     </div>
 
@@ -22,6 +23,13 @@
       <el-table-column label="执行器版本 / 系统" min-width="180">
         <template #default="{ row }">
           <span v-if="row.state.online">{{ row.state.executorVersion }} · {{ row.state.os }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="变更" width="110">
+        <template #default="{ row }">
+          <el-tooltip v-if="changeState[row.state.changes]" :content="changeState[row.state.changes].tip" placement="top">
+            <el-tag :type="changeState[row.state.changes].type" size="small" effect="plain">{{ changeState[row.state.changes].text }}</el-tag>
+          </el-tooltip>
         </template>
       </el-table-column>
       <el-table-column label="现场版本" width="110">
@@ -93,6 +101,20 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="key.visible" title="审批公钥" width="640px">
+      <p class="key-intro">
+        运维在 Web 端确认变更后，云端用私钥签名，现场执行器用这把公钥验证，验证不过就不执行。
+        要在某个站点启用变更（重启服务），把下面这行填进它的 executor.json 的 <code>changes</code> 里，
+        再配置 <code>restartableServices</code>（允许重启哪些服务、前置条件），然后重启执行器。
+      </p>
+      <pre class="mono key-snippet">{{ keySnippet }}</pre>
+      <p class="muted">公钥指纹 {{ key.fingerprint }}。执行器连上后，「变更」一列显示「已启用」才表示两边一致。</p>
+      <template #footer>
+        <el-button @click="copyText(keySnippet)">复制</el-button>
+        <el-button type="primary" @click="key.visible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="tools.visible" :title="`${tools.site} 的工具`" width="720px">
       <el-table :data="tools.list" size="small" empty-text="执行器离线，也没有配置代码仓库">
         <el-table-column prop="source" label="来源" width="70" />
@@ -114,6 +136,14 @@ const edit = reactive({ visible: false, id: null, saving: false })
 const form = reactive({})
 const token = reactive({ visible: false, siteId: '', value: '' })
 const tools = reactive({ visible: false, site: '', list: [] })
+const key = reactive({ visible: false, publicKey: '', fingerprint: '' })
+const keySnippet = computed(() => `"approvalPublicKey": "${key.publicKey}",`)
+
+const changeState = {
+  enabled: { text: '已启用', type: 'success', tip: '执行器配置了审批公钥和可重启的服务，agent 可以提出变更，运维确认后执行' },
+  off: { text: '未启用', type: 'info', tip: '执行器的 executor.json 里没有配置 changes，只能只读排查' },
+  mismatch: { text: '公钥不一致', type: 'danger', tip: '执行器配置的审批公钥和云端不一致，变更不会下发。点「审批公钥」复制正确的公钥' },
+}
 
 const tokenSnippet = computed(() =>
   `"siteId": "${token.siteId}",\n"token": "${token.value}",\n"cloudUrl": "${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/executor"`)
@@ -192,14 +222,35 @@ async function showTools(row) {
   tools.visible = true
 }
 
-async function copy() {
+async function showKey() {
   try {
-    await navigator.clipboard.writeText(tokenSnippet.value)
+    Object.assign(key, await api.get('/api/admin/approval-key'), { visible: true })
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text)
     ElMessage.success('已复制')
   } catch {
     ElMessage.warning('浏览器不允许复制，请手动选择文本复制')
   }
 }
 
+const copy = () => copyText(tokenSnippet.value)
+
 onMounted(load)
 </script>
+
+<style scoped>
+.key-intro {
+  margin: 0 0 12px;
+  line-height: 1.7;
+}
+.key-snippet {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+</style>

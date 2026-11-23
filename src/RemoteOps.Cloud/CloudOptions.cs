@@ -28,6 +28,18 @@ public sealed class CloudOptions
     public CodeOptions Code { get; set; } = new();
 
     /// <summary>
+    /// 给变更确认签名的私钥文件（ECDSA P-256，PEM），相对路径按程序目录解析。不存在时首次启动自动生成。
+    /// 丢了要重新生成并更新所有执行器的公钥，备份时别漏掉（docs/adr/0010）。
+    /// </summary>
+    public string ApprovalKeyFile { get; set; } = "keys/approval.pem";
+
+    /// <summary>变更请求多久没人确认就过期。</summary>
+    public int ChangeRequestTtlMinutes { get; set; } = 30;
+
+    /// <summary>执行变更时等待执行器返回的超时时间（重启服务可能比较慢）。</summary>
+    public int ChangeToolTimeoutSeconds { get; set; } = 180;
+
+    /// <summary>
     /// 旧版配置文件里的站点。只在数据库里还没有任何站点时导入一次，之后在 Web 端管理。
     /// </summary>
     public List<LegacySite> Sites { get; set; } = new();

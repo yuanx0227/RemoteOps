@@ -77,6 +77,9 @@ public sealed class ExecutorOptions
     /// <summary>额外的脱敏规则（正则 + 替换文本），在内置规则之后执行。</summary>
     public List<RedactionRule> ExtraRedactions { get; set; } = new();
 
+    /// <summary>变更操作（见 docs/adr/0010）。不配置就不接受任何变更。</summary>
+    public ChangeOptions Changes { get; set; } = new();
+
     [JsonIgnore]
     public string BaseDir { get; private set; } = AppContext.BaseDirectory;
 
@@ -108,8 +111,96 @@ public sealed class ExecutorOptions
             }
         }
 
+        options.Changes.Validate();
         return options;
     }
+}
+
+/// <summary>
+/// 变更操作的本地策略：能重启哪些服务、重启前要满足什么条件、频率上限，以及验证运维确认用的公钥。
+/// 这些都只能在现场修改；云端被攻破时，攻击者最多也只能做这里允许的事。
+/// </summary>
+public sealed class ChangeOptions
+{
+    /// <summary>云端的审批公钥（Web 端「站点管理」里可以复制）。不配置时执行器拒绝一切变更。</summary>
+    public string? ApprovalPublicKey { get; set; }
+
+    /// <summary>允许 agent 在运维确认后重启的服务。只放重启后能自动恢复、不影响安全的服务。</summary>
+    public List<RestartableService> RestartableServices { get; set; } = new();
+
+    /// <summary>同一个服务每小时最多重启几次（按尝试次数算），防止反复重启掩盖问题。</summary>
+    public int MaxRestartsPerHour { get; set; } = 3;
+
+    /// <summary>重启命令的超时时间。</summary>
+    public int RestartTimeoutSeconds { get; set; } = 120;
+
+    [JsonIgnore]
+    public bool Enabled => !string.IsNullOrWhiteSpace(ApprovalPublicKey) && RestartableServices.Count > 0;
+
+    public void Validate()
+    {
+        if (!string.IsNullOrWhiteSpace(ApprovalPublicKey))
+        {
+            try
+            {
+                using var _ = ApprovalCrypto.ImportPublicKey(ApprovalPublicKey);
+            }
+            catch (FormatException ex)
+            {
+                throw new InvalidDataException("changes.approvalPublicKey " + ex.Message);
+            }
+        }
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (RestartableService s in RestartableServices)
+        {
+            if (!Tools.Validate.IsName(s.Name) || !names.Add(s.Name))
+            {
+                throw new InvalidDataException($"changes.restartableServices 里的服务名不合法或重复：“{s.Name}”");
+            }
+
+            foreach (ChangeGuard g in s.Guards)
+            {
+                if (string.IsNullOrWhiteSpace(g.Database) || string.IsNullOrWhiteSpace(g.Sql) || string.IsNullOrWhiteSpace(g.Description))
+                {
+                    throw new InvalidDataException($"服务 {s.Name} 的前置条件缺少 description、database 或 sql");
+                }
+            }
+        }
+
+        if (MaxRestartsPerHour < 1 || RestartTimeoutSeconds < 10)
+        {
+            throw new InvalidDataException("changes.maxRestartsPerHour 至少为 1，restartTimeoutSeconds 至少为 10");
+        }
+    }
+}
+
+public sealed class RestartableService
+{
+    /// <summary>服务名（Linux 的 systemd 单元名 / Windows 的服务名，不是显示名称）。</summary>
+    public string Name { get; set; } = "";
+
+    /// <summary>给 agent 和运维看的说明：这是什么服务、重启有什么影响。</summary>
+    public string Description { get; set; } = "";
+
+    /// <summary>前置条件，全部通过才重启。</summary>
+    public List<ChangeGuard> Guards { get; set; } = new();
+}
+
+/// <summary>
+/// 变更的前置条件：在业务库上执行一条 SELECT，查到任何一行就拒绝执行。
+/// 例如「秤上有车」写成查出正在过磅的记录，「有未完成的流程」写成查出未完成的流程单。
+/// </summary>
+public sealed class ChangeGuard
+{
+    /// <summary>条件的说明，拒绝时告诉运维，例如「秤上无车，没有未完成的过磅流程」。</summary>
+    public string Description { get; set; } = "";
+
+    /// <summary>databases 里的库标识（或自动发现的本机库）。</summary>
+    public string Database { get; set; } = "";
+
+    /// <summary>查出「不能重启」的情况的 SELECT；返回 0 行才算通过。</summary>
+    public string Sql { get; set; } = "";
 }
 
 public sealed class RedactionRule

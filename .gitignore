@@ -9,3 +9,4 @@ transcripts/
 codecache/
 node_modules/
 src/RemoteOps.Cloud/wwwroot/
+keys/

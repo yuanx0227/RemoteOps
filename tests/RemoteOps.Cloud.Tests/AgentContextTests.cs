@@ -87,7 +87,8 @@ public class AgentContextTests
                 }
 
                 return Task.CompletedTask;
-            });
+            },
+            (_, _, _) => Task.FromResult((ToolStatus.Ok, "")));
         return (agent, progress);
     }
 

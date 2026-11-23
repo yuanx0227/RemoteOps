@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.EntityFrameworkCore;
 using RemoteOps.Cloud.Data;
+using RemoteOps.Protocol;
 
 namespace RemoteOps.Cloud;
 
@@ -22,7 +23,8 @@ public sealed record SiteRequest(
 
 public sealed record MemoryRequest(string Content, int? SiteId);
 
-public sealed record UserRequest(string? Username, string DisplayName, string? Password, bool IsAdmin, bool Disabled, List<int>? SiteIds);
+public sealed record UserRequest(
+    string? Username, string DisplayName, string? Password, bool IsAdmin, bool Disabled, List<int>? SiteIds, bool CanApproveChanges = false);
 
 /// <summary>当前登录的运维人员。</summary>
 public sealed record CurrentUser(int Id, string Username, bool IsAdmin)
@@ -57,6 +59,8 @@ public static class Api
         user.MapPost("/cases/{id:long}/messages", PostMessage);
         user.MapPost("/cases/{id:long}/cancel", CancelCase);
         user.MapPost("/cases/{id:long}/close", CloseCase);
+        user.MapPost("/cases/{id:long}/changes/{changeId:long}/approve", ApproveChange);
+        user.MapPost("/cases/{id:long}/changes/{changeId:long}/reject", RejectChange);
         user.MapGet("/cases/{id:long}/stream", StreamCase);
         user.MapGet("/evaluation", Evaluation);
         user.MapGet("/evaluation.csv", EvaluationCsv);
@@ -70,6 +74,7 @@ public static class Api
         admin.MapPost("/sites", CreateSite);
         admin.MapPut("/sites/{id:int}", UpdateSite);
         admin.MapPost("/sites/{id:int}/token", ResetToken);
+        admin.MapGet("/approval-key", (ApprovalSigner signer) => new { signer.PublicKey, signer.Fingerprint });
         admin.MapGet("/users", ListUsers);
         admin.MapPost("/users", CreateUser);
         admin.MapPut("/users/{id:int}", UpdateUser);
@@ -99,14 +104,17 @@ public static class Api
 
         await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
             new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
-        return Results.Ok(new { u.Id, u.Username, u.DisplayName, u.IsAdmin });
+        return Results.Ok(UserInfo(u));
     }
+
+    private static object UserInfo(User u) =>
+        new { u.Id, u.Username, u.DisplayName, u.IsAdmin, canApproveChanges = u.IsAdmin || u.CanApproveChanges };
 
     private static async Task<IResult> Me(ClaimsPrincipal p, AppDb db)
     {
         CurrentUser me = CurrentUser.From(p);
         User? u = await db.Users.FindAsync(me.Id);
-        return u is null || u.Disabled ? Results.Unauthorized() : Results.Ok(new { u.Id, u.Username, u.DisplayName, u.IsAdmin });
+        return u is null || u.Disabled ? Results.Unauthorized() : Results.Ok(UserInfo(u));
     }
 
     private static async Task<IResult> ChangePassword(ChangePasswordRequest req, ClaimsPrincipal p, AppDb db)
@@ -223,7 +231,7 @@ public static class Api
     private static IQueryable<Site> VisibleSites(AppDb db, CurrentUser me) =>
         me.IsAdmin ? db.Sites : db.Sites.Where(s => db.UserSites.Any(us => us.UserId == me.Id && us.SiteId == s.Id));
 
-    private static object SiteState(Site s, ExecutorHub hub)
+    private static object SiteState(Site s, ExecutorHub hub, ApprovalSigner signer)
     {
         ExecutorConnection? c = hub.Get(s.SiteId);
         return new
@@ -239,13 +247,16 @@ public static class Api
             connectedAt = c?.ConnectedAt,
             toolCount = c?.Tools.Count ?? 0,
             hasRepo = !string.IsNullOrWhiteSpace(s.RepoUrl),
+            // 变更：enabled / off（执行器没配置）/ mismatch（公钥和云端不一致）/ offline
+            changes = ChangeAvailability.Of(c, signer),
+            changeTools = c?.Tools.Where(t => t.Risk == RiskLevel.Change).Select(t => t.Name).ToList(),
         };
     }
 
-    private static async Task<IResult> ListSites(ClaimsPrincipal p, AppDb db, ExecutorHub hub)
+    private static async Task<IResult> ListSites(ClaimsPrincipal p, AppDb db, ExecutorHub hub, ApprovalSigner signer)
     {
         List<Site> sites = await VisibleSites(db, CurrentUser.From(p)).OrderBy(s => s.Name).ToListAsync();
-        return Results.Ok(sites.Select(s => SiteState(s, hub)));
+        return Results.Ok(sites.Select(s => SiteState(s, hub, signer)));
     }
 
     private static async Task<IResult> SiteTools(int id, ClaimsPrincipal p, AppDb db, ExecutorHub hub)
@@ -256,7 +267,8 @@ public static class Api
             return Results.NotFound();
         }
 
-        var tools = (hub.Get(s.SiteId)?.Tools ?? new()).Select(t => new { t.Name, t.Description, source = "现场" }).ToList();
+        var tools = (hub.Get(s.SiteId)?.Tools ?? new())
+            .Select(t => new { t.Name, t.Description, source = t.Risk == RiskLevel.Change ? "现场·变更" : "现场" }).ToList();
         if (!string.IsNullOrWhiteSpace(s.RepoUrl))
         {
             tools.Add(new { Name = "code_list / code_search / code_read", Description = "按现场版本读取产品源码和研发文档", source = "云端" });
@@ -265,12 +277,12 @@ public static class Api
         return Results.Ok(tools);
     }
 
-    private static async Task<IResult> AdminListSites(AppDb db, ExecutorHub hub)
+    private static async Task<IResult> AdminListSites(AppDb db, ExecutorHub hub, ApprovalSigner signer)
     {
         List<Site> sites = await db.Sites.OrderBy(s => s.Name).ToListAsync();
         return Results.Ok(sites.Select(s => new
         {
-            state = SiteState(s, hub),
+            state = SiteState(s, hub, signer),
             s.Description,
             s.RepoType,
             s.RepoUrl,
@@ -394,7 +406,7 @@ public static class Api
         var users = await db.Users.Include(u => u.Sites).OrderBy(u => u.Username).ToListAsync();
         return Results.Ok(users.Select(u => new
         {
-            u.Id, u.Username, u.DisplayName, u.IsAdmin, u.Disabled, u.CreatedAt,
+            u.Id, u.Username, u.DisplayName, u.IsAdmin, u.CanApproveChanges, u.Disabled, u.CreatedAt,
             siteIds = u.Sites.Select(s => s.SiteId).ToList(),
         }));
     }
@@ -423,6 +435,7 @@ public static class Api
             DisplayName = string.IsNullOrWhiteSpace(req.DisplayName) ? username : req.DisplayName.Trim(),
             PasswordHash = Secrets.HashPassword(req.Password),
             IsAdmin = req.IsAdmin,
+            CanApproveChanges = req.CanApproveChanges,
             Sites = (req.SiteIds ?? new()).Distinct().Select(id => new UserSite { SiteId = id }).ToList(),
         };
         db.Users.Add(user);
@@ -455,6 +468,7 @@ public static class Api
 
         user.DisplayName = string.IsNullOrWhiteSpace(req.DisplayName) ? user.Username : req.DisplayName.Trim();
         user.IsAdmin = req.IsAdmin;
+        user.CanApproveChanges = req.CanApproveChanges;
         user.Disabled = req.Disabled;
         user.Sites.Clear();
         foreach (int siteId in (req.SiteIds ?? new()).Distinct())
@@ -562,7 +576,7 @@ public static class Api
 
     private static object EventDto(CaseEvent e) => new { e.Id, e.Time, e.Kind, data = JsonNode.Parse(e.Data) };
 
-    private static async Task<IResult> PostMessage(long id, MessageRequest req, ClaimsPrincipal p, AppDb db, CaseService cases)
+    private static async Task<IResult> PostMessage(long id, MessageRequest req, ClaimsPrincipal p, AppDb db, CaseService cases, ChangeService changes)
     {
         CurrentUser me = CurrentUser.From(p);
         Case? c = await FindCaseAsync(db, me, id);
@@ -579,6 +593,11 @@ public static class Api
         if (string.IsNullOrWhiteSpace(req.Text))
         {
             return Results.BadRequest(new { message = "内容不能为空" });
+        }
+
+        if (changes.IsExecuting(id))
+        {
+            return Results.Conflict(new { message = "变更正在执行，等结果出来再追问" });
         }
 
         return await cases.AskAsync(id, me.Id, req.Text.Trim())
@@ -598,7 +617,7 @@ public static class Api
         return Results.Ok();
     }
 
-    private static async Task<IResult> CloseCase(long id, CloseCaseRequest req, ClaimsPrincipal p, AppDb db, CaseService cases)
+    private static async Task<IResult> CloseCase(long id, CloseCaseRequest req, ClaimsPrincipal p, AppDb db, CaseService cases, ChangeService changes)
     {
         CurrentUser me = CurrentUser.From(p);
         Case? c = await FindCaseAsync(db, me, id);
@@ -610,6 +629,11 @@ public static class Api
         if (c.Status == CaseStatus.Closed)
         {
             return Results.BadRequest(new { message = "case 已经结案" });
+        }
+
+        if (changes.IsExecuting(id))
+        {
+            return Results.BadRequest(new { message = "变更正在执行，等结果出来再结案" });
         }
 
         if (!CaseRating.All.Contains(req.Rating))
@@ -630,6 +654,40 @@ public static class Api
 
         await cases.CloseAsync(id, me.Id, req.Rating, req.FailureReason, req.RootCause?.Trim(), null);
         return Results.Ok();
+    }
+
+    // ---------------- 变更确认 ----------------
+
+    private static async Task<IResult> ApproveChange(long id, long changeId, ClaimsPrincipal p, AppDb db, ChangeService changes)
+    {
+        CurrentUser me = CurrentUser.From(p);
+        if (await FindCaseAsync(db, me, id) is null)
+        {
+            return Results.NotFound();
+        }
+
+        // 权限每次从数据库读，管理员取消授权后立即生效。
+        User? u = await db.Users.AsNoTracking().FirstOrDefaultAsync(x => x.Id == me.Id);
+        if (u is null || u.Disabled || !(u.IsAdmin || u.CanApproveChanges))
+        {
+            return Results.Json(new { message = "你没有批准变更的权限，请找有权限的同事或管理员确认" }, statusCode: 403);
+        }
+
+        string? error = await changes.ApproveAsync(id, changeId, u);
+        return error is null ? Results.Ok() : Results.BadRequest(new { message = error });
+    }
+
+    private static async Task<IResult> RejectChange(long id, long changeId, ClaimsPrincipal p, AppDb db, ChangeStore store)
+    {
+        // 拒绝不需要审批权限：能看这个 case 的运维都可以否掉 agent 的提议。
+        CurrentUser me = CurrentUser.From(p);
+        if (await FindCaseAsync(db, me, id) is null)
+        {
+            return Results.NotFound();
+        }
+
+        string? error = await store.RejectAsync(id, changeId, me.Id);
+        return error is null ? Results.Ok() : Results.BadRequest(new { message = error });
     }
 
     /// <summary>用 SSE 推送排查过程。断线重连时用 after 指定已收到的最后一个事件 ID。</summary>

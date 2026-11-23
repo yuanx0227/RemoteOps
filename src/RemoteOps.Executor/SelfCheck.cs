@@ -32,8 +32,47 @@ public static class SelfCheck
             failures += await Step($"连接业务库 {db.Id}", () => Call(registry, "db_query", new JsonObject { ["database"] = db.Id, ["sql"] = sql }));
         }
 
+        failures += await CheckChangesAsync(options, ctx, registry);
+
         Console.WriteLine(failures == 0 ? "自检通过。" : $"自检发现 {failures} 个问题，见上面的 [失败]。");
         return failures == 0 ? 0 : 2;
+    }
+
+    /// <summary>变更配置：公钥、可重启的服务是否存在、前置条件的 SQL 能不能执行（只执行配置好的 SELECT，不重启任何服务）。</summary>
+    private static async Task<int> CheckChangesAsync(ExecutorOptions options, ExecutorContext ctx, ToolRegistry registry)
+    {
+        ChangeOptions changes = options.Changes;
+        if (string.IsNullOrWhiteSpace(changes.ApprovalPublicKey) && changes.RestartableServices.Count == 0)
+        {
+            Console.WriteLine("[跳过] 变更：没有配置 changes，执行器只做只读操作");
+            Console.WriteLine();
+            return 0;
+        }
+
+        int failures = await Step("变更：审批公钥", () => registry.ApprovalKeyFingerprint is { } fp
+            ? Task.FromResult($"公钥指纹 {fp}，应和 Web 端「站点管理」里显示的一致")
+            : throw new InvalidOperationException("配置了可重启的服务，但没有配置 changes.approvalPublicKey，变更功能不会启用"));
+
+        foreach (RestartableService s in changes.RestartableServices)
+        {
+            failures += await Step($"变更：服务 {s.Name}", async () =>
+            {
+                // 服务名写错是最常见的配置错误。Windows 上服务不存在时退出码非 0；systemctl status 的退出码 4 表示没有这个单元（3 只是没在运行）。
+                string status = await Call(registry, "service_status", new JsonObject { ["name"] = s.Name });
+                bool missing = OperatingSystem.IsWindows() ? status.Contains("[退出码 ") : status.Contains("[退出码 4]");
+                return missing ? throw new InvalidOperationException("找不到这个服务，请检查服务名：\n" + status) : status;
+            });
+            foreach (ChangeGuard g in s.Guards)
+            {
+                failures += await Step($"变更：服务 {s.Name} 的前置条件「{g.Description}」", async () =>
+                {
+                    string result = await Call(registry, "db_query", new JsonObject { ["database"] = g.Database, ["sql"] = g.Sql, ["max_rows"] = 5 });
+                    return "查询可以执行（查到行时会拒绝重启）。当前结果：\n" + result;
+                });
+            }
+        }
+
+        return failures;
     }
 
     private static async Task<string> Call(ToolRegistry registry, string tool, JsonObject args)

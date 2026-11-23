@@ -8,7 +8,8 @@ using RemoteOps.Protocol;
 namespace RemoteOps.Cloud;
 
 /// <summary>一个在线的现场执行器。</summary>
-public sealed class ExecutorConnection(string siteId, WsChannel channel, List<ToolDefinition> tools, string os, string version, string? productVersion)
+public sealed class ExecutorConnection(
+    string siteId, WsChannel channel, List<ToolDefinition> tools, string os, string version, string? productVersion, string? approvalKeyFingerprint = null)
 {
     public string SiteId { get; } = siteId;
     public WsChannel Channel { get; } = channel;
@@ -18,6 +19,9 @@ public sealed class ExecutorConnection(string siteId, WsChannel channel, List<To
 
     /// <summary>执行器上报的现场产品版本号，没有配置时为 null。</summary>
     public string? ProductVersion { get; } = productVersion;
+
+    /// <summary>执行器配置的审批公钥指纹；没配置时为 null，执行器不接受变更。</summary>
+    public string? ApprovalKeyFingerprint { get; } = approvalKeyFingerprint;
 
     public DateTime ConnectedAt { get; } = DateTime.UtcNow;
 
@@ -87,7 +91,7 @@ public sealed class ExecutorHub(CloudOptions options, IDbContextFactory<AppDb> d
         }
 
         var connection = new ExecutorConnection(
-            site.SiteId, channel, hello.Tools ?? new(), hello.Os ?? "", hello.ExecutorVersion ?? "", hello.ProductVersion);
+            site.SiteId, channel, hello.Tools ?? new(), hello.Os ?? "", hello.ExecutorVersion ?? "", hello.ProductVersion, hello.ApprovalKeyFingerprint);
         if (_connections.TryGetValue(site.SiteId, out ExecutorConnection? old))
         {
             old.FailPending("执行器连接被新的连接替换");
@@ -140,8 +144,15 @@ public sealed class ExecutorHub(CloudOptions options, IDbContextFactory<AppDb> d
         }
     }
 
-    /// <summary>在指定站点上调用一个工具。任何失败都转成 error 结果返回，不抛异常，方便 agent 继续推理。</summary>
-    public async Task<Envelope> CallToolAsync(string siteId, string tool, JsonObject args, CancellationToken ct)
+    public static string NewCallId() => Guid.NewGuid().ToString("N")[..12];
+
+    /// <summary>在指定站点上调用一个只读工具。任何失败都转成 error 结果返回，不抛异常，方便 agent 继续推理。</summary>
+    public Task<Envelope> CallToolAsync(string siteId, string tool, JsonObject args, CancellationToken ct) =>
+        CallToolAsync(siteId, NewCallId(), tool, args, null, TimeSpan.FromSeconds(options.ToolTimeoutSeconds), ct);
+
+    /// <summary>调用工具；变更类工具要带上签过名的运维确认（其中的调用 ID 必须和 callId 一致）。</summary>
+    public async Task<Envelope> CallToolAsync(
+        string siteId, string callId, string tool, JsonObject args, Approval? approval, TimeSpan timeout, CancellationToken ct)
     {
         ExecutorConnection? connection = Get(siteId);
         if (connection is null)
@@ -149,18 +160,17 @@ public sealed class ExecutorHub(CloudOptions options, IDbContextFactory<AppDb> d
             return Failed("站点执行器不在线。");
         }
 
-        string callId = Guid.NewGuid().ToString("N")[..12];
         var tcs = new TaskCompletionSource<Envelope>(TaskCreationOptions.RunContinuationsAsynchronously);
         connection.Pending[callId] = tcs;
         try
         {
             await connection.Channel.SendAsync(
-                new Envelope { Type = MessageTypes.ToolCall, CallId = callId, Tool = tool, Args = args }, ct);
-            return await tcs.Task.WaitAsync(TimeSpan.FromSeconds(options.ToolTimeoutSeconds), ct);
+                new Envelope { Type = MessageTypes.ToolCall, CallId = callId, Tool = tool, Args = args, Approval = approval }, ct);
+            return await tcs.Task.WaitAsync(timeout, ct);
         }
         catch (TimeoutException)
         {
-            return Failed($"工具执行超时（{options.ToolTimeoutSeconds} 秒）。");
+            return Failed($"工具执行超时（{timeout.TotalSeconds:F0} 秒），执行器那边可能仍在执行。");
         }
         catch (Exception ex) when (ex is IOException or WebSocketException or InvalidOperationException)
         {
