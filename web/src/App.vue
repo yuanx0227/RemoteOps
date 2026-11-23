@@ -2,8 +2,8 @@
   <router-view v-if="route.meta.public" />
   <el-container v-else-if="session.user" class="layout">
     <el-header class="header">
-      <div class="brand" @click="router.push('/cases')">RemoteOps 远程运维</div>
-      <el-menu mode="horizontal" :default-active="active" router :ellipsis="false" class="menu">
+      <div class="brand" @click="router.push('/cases')">RemoteOps<span class="brand-sub"> 远程运维</span></div>
+      <el-menu mode="horizontal" :default-active="active" router :ellipsis="narrow" class="menu">
         <el-menu-item index="/cases">排查</el-menu-item>
         <el-menu-item index="/evaluation">评估</el-menu-item>
         <el-menu-item v-if="session.user.isAdmin" index="/admin/sites">站点管理</el-menu-item>
@@ -38,7 +38,7 @@
 </template>
 
 <script setup>
-import { computed, reactive } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api, session } from './api'
@@ -47,6 +47,13 @@ const route = useRoute()
 const router = useRouter()
 const active = computed(() => (route.path.startsWith('/cases') ? '/cases' : route.path))
 const pwd = reactive({ visible: false, old: '', new1: '', new2: '' })
+
+// 窄屏时菜单放不下，收进「…」里。
+const narrowQuery = window.matchMedia('(max-width: 768px)')
+const narrow = ref(narrowQuery.matches)
+const onNarrowChange = (e) => (narrow.value = e.matches)
+narrowQuery.addEventListener('change', onNarrowChange)
+onBeforeUnmount(() => narrowQuery.removeEventListener('change', onNarrowChange))
 
 async function onCommand(cmd) {
   if (cmd === 'logout') {
@@ -72,15 +79,19 @@ async function changePassword() {
 
 <style scoped>
 .layout {
-  min-height: 100%;
+  height: 100%;
 }
 .header {
   display: flex;
   align-items: center;
   gap: 24px;
-  background: #fff;
-  border-bottom: 1px solid #e4e7ed;
+  height: var(--header-height);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
   padding: 0 20px;
+}
+.menu :deep(.el-menu-item) {
+  height: calc(var(--header-height) - 1px);
 }
 .brand {
   font-weight: 700;
@@ -101,5 +112,16 @@ async function changePassword() {
 }
 .main {
   padding: 0;
+  height: calc(100% - var(--header-height));
+  overflow: auto;
+}
+@media (max-width: 768px) {
+  .header {
+    gap: 8px;
+    padding: 0 8px 0 12px;
+  }
+  .brand-sub {
+    display: none;
+  }
 }
 </style>

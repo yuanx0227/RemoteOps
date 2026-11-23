@@ -1,8 +1,9 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { session, loadSession } from './api'
 import Login from './views/Login.vue'
-import Cases from './views/Cases.vue'
-import CaseDetail from './views/CaseDetail.vue'
+import CasesLayout from './views/CasesLayout.vue'
+import NewCase from './views/NewCase.vue'
+import CaseChat from './views/CaseChat.vue'
 import Evaluation from './views/Evaluation.vue'
 import Sites from './views/Sites.vue'
 import Users from './views/Users.vue'
@@ -12,8 +13,14 @@ export const router = createRouter({
   routes: [
     { path: '/login', component: Login, meta: { public: true } },
     { path: '/', redirect: '/cases' },
-    { path: '/cases', component: Cases },
-    { path: '/cases/:id', component: CaseDetail, props: true },
+    {
+      path: '/cases',
+      component: CasesLayout,
+      children: [
+        { path: '', component: NewCase },
+        { path: ':id', component: CaseChat, props: true },
+      ],
+    },
     { path: '/evaluation', component: Evaluation },
     { path: '/admin/sites', component: Sites, meta: { admin: true } },
     { path: '/admin/users', component: Users, meta: { admin: true } },

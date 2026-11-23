@@ -525,6 +525,12 @@ public static class Api
             return Results.BadRequest(new { message = "没答对时请选择原因" });
         }
 
+        if (req.Rating != CaseRating.Correct && string.IsNullOrWhiteSpace(req.RootCause))
+        {
+            // 没答对的 case 是评估和补知识的依据，不知道真实根因就没法判断该补什么。
+            return Results.BadRequest(new { message = "没答对时请填写真实根因" });
+        }
+
         await cases.CloseAsync(id, me.Id, req.Rating, req.FailureReason, req.RootCause?.Trim(), null);
         return Results.Ok();
     }

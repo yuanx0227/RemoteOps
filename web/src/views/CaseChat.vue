@@ -1,0 +1,499 @@
+<template>
+  <div class="chat" v-loading="!kase">
+    <template v-if="kase">
+      <header class="chat-head">
+        <button class="menu-btn" type="button" @click="toggleSidebar?.()"><el-icon :size="18"><Menu /></el-icon></button>
+        <div class="head-main">
+          <div class="head-title">
+            <span class="title-text" :title="kase.title">{{ kase.title }}</span>
+            <el-tag v-if="running" size="small" type="primary" effect="light" round>排查中</el-tag>
+            <el-tag v-else-if="kase.status === 'open'" size="small" type="info" effect="light" round>进行中</el-tag>
+            <el-tag v-else size="small" :type="ratingType[kase.rating] || 'info'" effect="light" round>
+              已结案{{ kase.rating ? '：' + ratingText[kase.rating] : '' }}
+            </el-tag>
+          </div>
+          <div class="head-meta">
+            #{{ kase.id }} · {{ kase.site.name }}（{{ kase.site.siteId }}） · 发起人 {{ kase.user }}
+            · 现场版本 {{ kase.productVersion || '未上报' }} · 工具调用 {{ kase.toolCalls }} 次 · 用时 {{ formatSeconds(kase.agentSeconds) }}
+          </div>
+        </div>
+        <el-button v-if="kase.status === 'open'" size="small" :disabled="running" @click="openClose">
+          <el-icon><CircleCheck /></el-icon><span>结案</span>
+        </el-button>
+      </header>
+
+      <div ref="scroller" class="scroller scroll-thin" @scroll="onScroll">
+        <div class="thread">
+          <template v-for="(t, i) in turns" :key="t.id">
+            <div v-if="t.closed" class="closed-card">
+              <div class="closed-head">
+                <el-icon><CircleCheck /></el-icon>
+                <span>{{ t.closed.data.note || '已结案' }}</span>
+                <el-tag v-if="t.closed.data.rating" size="small" :type="ratingType[t.closed.data.rating]" effect="plain">
+                  {{ ratingText[t.closed.data.rating] }}
+                </el-tag>
+                <span v-if="t.closed.data.failureReason" class="muted">原因：{{ t.closed.data.failureReason }}</span>
+                <span class="muted closed-time">{{ formatTime(t.closed.time) }}</span>
+              </div>
+              <div v-if="t.closed.data.rootCause" class="root-cause">
+                <span class="muted">真实根因</span>
+                <p>{{ t.closed.data.rootCause }}</p>
+              </div>
+            </div>
+
+            <template v-else>
+              <div v-if="t.user" class="msg user">
+                <div class="user-bubble">{{ t.user.data.text }}</div>
+              </div>
+
+              <div class="msg assistant">
+                <div class="avatar"><el-icon :size="16"><Cpu /></el-icon></div>
+                <div class="assistant-body">
+                  <ToolSteps v-if="t.steps.length || isLive(i)" :steps="t.steps" :running="isLive(i)" :progress-text="progressText" />
+
+                  <MarkdownView v-if="t.answer" :text="t.answer.data.text" />
+                  <div v-if="t.error" class="error-box">
+                    <el-icon><WarningFilled /></el-icon>
+                    <span>{{ t.error.data.text }}</span>
+                  </div>
+                  <div v-if="!t.answer && !t.error && !isLive(i)" class="muted">（本轮没有给出结论）</div>
+
+                  <div v-if="t.answer" class="msg-actions">
+                    <el-tooltip content="复制回答（Markdown 原文）" placement="bottom">
+                      <button type="button" class="icon-btn" @click="copy(t.answer.data.text)"><el-icon><CopyDocument /></el-icon></button>
+                    </el-tooltip>
+                    <span class="muted">{{ formatTime(t.answer.time) }}</span>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </template>
+        </div>
+      </div>
+
+      <footer class="chat-foot">
+        <div class="foot-inner">
+          <Composer v-if="kase.status === 'open'" ref="composer" v-model="text" :running="running" :sending="sending"
+            placeholder="追问或补充现象……新问题请新建排查" @send="send" @stop="cancel" />
+          <div v-else class="closed-notice">
+            <span>这个排查已结案，不能继续追问。</span>
+            <el-button type="primary" link @click="router.push('/cases')">新建排查</el-button>
+          </div>
+          <div class="disclaimer">agent 只做只读排查，结论需要运维确认；变更请按方案由运维执行。</div>
+        </div>
+      </footer>
+    </template>
+
+    <el-dialog v-model="closing.visible" title="结案" width="520px" align-center>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="agent 的结论对不对？" required>
+          <el-radio-group v-model="closing.rating">
+            <el-radio-button value="correct">答对</el-radio-button>
+            <el-radio-button value="partial">部分对</el-radio-button>
+            <el-radio-button value="wrong">答错</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="needsReason" label="没答对的主要原因" required>
+          <el-select v-model="closing.failureReason" placeholder="选择原因" style="width: 100%">
+            <el-option v-for="r in failureReasons" :key="r" :label="r" :value="r" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="真实根因" :required="needsReason">
+          <el-input v-model="closing.rootCause" type="textarea" :rows="3"
+            :placeholder="needsReason ? '没答对时必填：实际原因是什么，用于评估和补知识' : '建议填写，用于评估准确率'" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="closing.visible = false">取消</el-button>
+        <el-button type="primary" :loading="closing.loading" @click="submitClose">结案</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { CircleCheck, CopyDocument, Cpu, Menu, WarningFilled } from '@element-plus/icons-vue'
+import { api, formatSeconds, formatTime, ratingText, ratingType } from '../api'
+import { loadCases } from '../caseStore'
+import { copyText } from '../markdown'
+import Composer from '../components/Composer.vue'
+import MarkdownView from '../components/MarkdownView.vue'
+import ToolSteps from '../components/ToolSteps.vue'
+
+const props = defineProps({ id: String })
+const router = useRouter()
+const toggleSidebar = inject('toggleSidebar', null)
+const kase = ref(null)
+const events = ref([])
+const running = ref(false)
+const text = ref('')
+const sending = ref(false)
+const failureReasons = ref([])
+const closing = reactive({ visible: false, rating: '', failureReason: '', rootCause: '', loading: false })
+const needsReason = computed(() => closing.rating && closing.rating !== 'correct')
+const scroller = ref(null)
+const composer = ref(null)
+let stickToBottom = true
+let source = null
+
+/** 把事件流按「一次提问 → 若干工具调用 → 回答」分成轮次。 */
+const turns = computed(() => {
+  const out = []
+  let cur = null
+  for (const e of events.value) {
+    if (e.kind === 'progress') continue
+    if (e.kind === 'closed') {
+      out.push({ id: e.id, closed: e })
+      cur = null
+      continue
+    }
+    if (e.kind === 'user' || !cur) {
+      cur = { id: e.id, user: e.kind === 'user' ? e : null, steps: [], answer: null, error: null }
+      out.push(cur)
+      if (e.kind === 'user') continue
+    }
+    if (e.kind === 'tool') cur.steps.push(e)
+    else if (e.kind === 'answer') cur.answer = e
+    else if (e.kind === 'error') cur.error = e
+  }
+  return out
+})
+
+const progressText = computed(() => {
+  const last = events.value[events.value.length - 1]
+  if (last?.kind === 'progress') return last.data.text
+  if (last?.kind === 'tool') return '分析工具结果……'
+  return '思考中……'
+})
+
+/** 正在进行的那一轮：排查中时的最后一轮。 */
+function isLive(index) {
+  return running.value && index === turns.value.length - 1 && !turns.value[index].answer && !turns.value[index].error
+}
+
+function onScroll() {
+  const el = scroller.value
+  if (el) stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+}
+
+function scrollToBottom(force = false) {
+  nextTick(() => {
+    const el = scroller.value
+    if (el && (force || stickToBottom)) el.scrollTo({ top: el.scrollHeight, behavior: force ? 'auto' : 'smooth' })
+  })
+}
+
+function addEvent(e) {
+  if (events.value.some((x) => x.id === e.id)) return
+  events.value.push(e)
+  if (e.kind === 'closed') reload()
+  scrollToBottom()
+}
+
+async function reload() {
+  const data = await api.get(`/api/cases/${props.id}`)
+  kase.value = data.case
+  running.value = data.case.running
+  for (const e of data.events) addEvent(e)
+}
+
+function connect() {
+  const last = events.value.length ? events.value[events.value.length - 1].id : 0
+  source = new EventSource(`/api/cases/${props.id}/stream?after=${last}`)
+  source.addEventListener('event', (msg) => addEvent(JSON.parse(msg.data)))
+  source.addEventListener('state', async (msg) => {
+    const wasRunning = running.value
+    running.value = JSON.parse(msg.data).running
+    if (wasRunning && !running.value) {
+      // 一轮结束后刷新统计（工具调用次数、用时）和左侧列表的状态。
+      kase.value = (await api.get(`/api/cases/${props.id}`)).case
+      loadCases({ silent: true }).catch(() => {})
+      nextTick(() => composer.value?.focus())
+    }
+  })
+}
+
+async function send() {
+  if (!text.value.trim() || running.value || sending.value) return
+  sending.value = true
+  try {
+    await api.post(`/api/cases/${props.id}/messages`, { text: text.value })
+    text.value = ''
+    running.value = true
+    stickToBottom = true
+    scrollToBottom()
+    loadCases({ silent: true }).catch(() => {})
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    sending.value = false
+  }
+}
+
+async function cancel() {
+  try {
+    await api.post(`/api/cases/${props.id}/cancel`)
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function copy(textToCopy) {
+  await copyText(textToCopy)
+  ElMessage.success('已复制')
+}
+
+function openClose() {
+  Object.assign(closing, { visible: true, rating: '', failureReason: '', rootCause: '', loading: false })
+}
+
+async function submitClose() {
+  if (!closing.rating) return ElMessage.warning('请选择评价')
+  if (needsReason.value && !closing.failureReason) return ElMessage.warning('请选择没答对的原因')
+  if (needsReason.value && !closing.rootCause.trim()) return ElMessage.warning('没答对时请填写真实根因')
+  closing.loading = true
+  try {
+    await api.post(`/api/cases/${props.id}/close`, {
+      rating: closing.rating,
+      failureReason: needsReason.value ? closing.failureReason : null,
+      rootCause: closing.rootCause,
+    })
+    closing.visible = false
+    ElMessage.success('已结案')
+    await reload()
+    loadCases({ silent: true }).catch(() => {})
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    closing.loading = false
+  }
+}
+
+onMounted(async () => {
+  try {
+    await reload()
+    failureReasons.value = (await api.get('/api/meta')).failureReasons
+    connect()
+    scrollToBottom(true)
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+})
+
+onBeforeUnmount(() => source?.close())
+</script>
+
+<style scoped>
+.chat {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--surface);
+}
+.chat-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.menu-btn {
+  display: none;
+  border: none;
+  background: transparent;
+  padding: 4px;
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+.head-main {
+  flex: 1;
+  min-width: 0;
+}
+.head-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.title-text {
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.head-meta {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-head .el-button .el-icon + span {
+  margin-left: 4px;
+}
+.scroller {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+}
+.thread {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 24px 24px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.msg.user {
+  display: flex;
+  justify-content: flex-end;
+}
+.user-bubble {
+  max-width: 80%;
+  background: var(--user-bubble);
+  padding: 10px 16px;
+  border-radius: 18px 18px 4px 18px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.7;
+  font-size: 15px;
+}
+.msg.assistant {
+  display: flex;
+  gap: 12px;
+}
+.avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.assistant-body {
+  flex: 1;
+  min-width: 0;
+  padding-top: 4px;
+}
+.error-box {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--el-color-danger-light-9);
+  color: var(--el-color-danger);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.error-box .el-icon {
+  margin-top: 3px;
+}
+.msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.msg-actions .muted {
+  font-size: 12px;
+}
+.icon-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+}
+.icon-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.closed-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 16px;
+  background: var(--surface-muted);
+}
+.closed-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+.closed-head > .el-icon {
+  color: var(--el-color-success);
+}
+.closed-time {
+  margin-left: auto;
+  font-size: 12px;
+}
+.root-cause {
+  margin-top: 8px;
+}
+.root-cause p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
+.chat-foot {
+  padding: 0 24px 12px;
+  background: var(--surface);
+}
+.foot-inner {
+  max-width: 860px;
+  margin: 0 auto;
+}
+.closed-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 16px;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+.disclaimer {
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 8px;
+}
+
+@media (max-width: 768px) {
+  .menu-btn {
+    display: inline-flex;
+  }
+  .chat-head {
+    padding: 8px 12px;
+  }
+  .thread {
+    padding: 16px 16px 24px;
+  }
+  .chat-foot {
+    padding: 0 12px 10px;
+  }
+  .avatar {
+    display: none;
+  }
+  .user-bubble {
+    max-width: 90%;
+  }
+}
+</style>

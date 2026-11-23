@@ -1,0 +1,160 @@
+<template>
+  <!-- renderMarkdown 已经禁用原始 HTML 并经过 DOMPurify 过滤，可以安全地用 v-html。 -->
+  <div class="markdown" v-html="html" @click="onClick" />
+</template>
+
+<script setup>
+import { computed } from 'vue'
+import { ElMessage } from 'element-plus'
+import { copyText, renderMarkdown } from '../markdown'
+
+const props = defineProps({ text: { type: String, default: '' } })
+const html = computed(() => renderMarkdown(props.text))
+
+async function onClick(e) {
+  const button = e.target.closest('[data-copy-code]')
+  if (!button) return
+  const code = button.closest('.md-code')?.querySelector('code')?.innerText ?? ''
+  await copyText(code)
+  ElMessage.success('已复制')
+}
+</script>
+
+<style>
+.markdown {
+  line-height: 1.75;
+  font-size: 15px;
+  color: var(--text);
+  word-break: break-word;
+}
+.markdown > :first-child {
+  margin-top: 0;
+}
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+.markdown p,
+.markdown ul,
+.markdown ol,
+.markdown blockquote,
+.markdown .md-table,
+.markdown .md-code {
+  margin: 0 0 12px;
+}
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4 {
+  margin: 20px 0 10px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+.markdown h1 { font-size: 20px; }
+.markdown h2 { font-size: 18px; }
+.markdown h3 { font-size: 16px; }
+.markdown h4 { font-size: 15px; }
+.markdown ul,
+.markdown ol {
+  padding-left: 24px;
+}
+.markdown li {
+  margin: 4px 0;
+}
+.markdown li > p {
+  margin: 0;
+}
+.markdown a {
+  color: var(--el-color-primary);
+  text-decoration: none;
+}
+.markdown a:hover {
+  text-decoration: underline;
+}
+.markdown blockquote {
+  padding: 2px 14px;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-muted);
+}
+.markdown hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 16px 0;
+}
+.markdown :not(pre) > code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  background: var(--code-inline-bg);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.markdown .md-table {
+  overflow-x: auto;
+}
+.markdown table {
+  border-collapse: collapse;
+  font-size: 14px;
+  min-width: 50%;
+}
+.markdown th,
+.markdown td {
+  border: 1px solid var(--border);
+  padding: 6px 12px;
+  text-align: left;
+  vertical-align: top;
+}
+.markdown th {
+  background: var(--surface-muted);
+  font-weight: 600;
+}
+.markdown .md-code {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--code-bg);
+}
+.markdown .md-code-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 8px 4px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--border);
+}
+.markdown .md-copy {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.markdown .md-copy:hover {
+  background: var(--border);
+  color: var(--text);
+}
+.markdown pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.markdown pre code.hljs {
+  background: transparent;
+  padding: 0;
+}
+
+/* 代码高亮配色（浅色，接近 GitHub）。 */
+.hljs-comment, .hljs-quote { color: #6a737d; font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-type { color: #d73a49; }
+.hljs-string, .hljs-regexp, .hljs-addition { color: #032f62; }
+.hljs-number, .hljs-built_in, .hljs-symbol { color: #005cc5; }
+.hljs-title, .hljs-section, .hljs-function .hljs-title { color: #6f42c1; }
+.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-name, .hljs-tag { color: #22863a; }
+.hljs-meta { color: #735c0f; }
+.hljs-deletion { color: #b31d28; }
+</style>

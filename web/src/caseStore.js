@@ -1,0 +1,69 @@
+import { reactive } from 'vue'
+import { api } from './api'
+
+/** 左侧 case 列表和站点列表，排查相关页面共用。 */
+export const caseStore = reactive({
+  cases: [],
+  sites: [],
+  loading: false,
+  filter: { status: '', siteId: null, mine: false },
+})
+
+export async function loadCases({ silent = false } = {}) {
+  if (!silent) caseStore.loading = true
+  try {
+    const q = new URLSearchParams()
+    const { status, siteId, mine } = caseStore.filter
+    if (status) q.set('status', status)
+    if (siteId) q.set('siteId', siteId)
+    if (mine) q.set('mine', 'true')
+    caseStore.cases = await api.get(`/api/cases?${q}`)
+  } finally {
+    caseStore.loading = false
+  }
+}
+
+export async function loadSites() {
+  caseStore.sites = await api.get('/api/sites')
+  return caseStore.sites
+}
+
+/** 按「今天 / 昨天 / 最近 7 天 / 更早」分组，和常见 AI 工具的会话列表一致。 */
+export function groupByDate(cases) {
+  const startOfToday = new Date()
+  startOfToday.setHours(0, 0, 0, 0)
+  const day = 24 * 3600 * 1000
+  const groups = [
+    { label: '今天', from: startOfToday.getTime(), items: [] },
+    { label: '昨天', from: startOfToday.getTime() - day, items: [] },
+    { label: '最近 7 天', from: startOfToday.getTime() - 6 * day, items: [] },
+    { label: '更早', from: -Infinity, items: [] },
+  ]
+  for (const c of cases) {
+    const t = new Date(c.updatedAt).getTime()
+    groups.find((g) => t >= g.from).items.push(c)
+  }
+  return groups.filter((g) => g.items.length > 0)
+}
+
+/** 工具的中文名，显示在排查步骤里。没有收录的直接显示工具名。 */
+export const toolLabels = {
+  system_overview: '系统概况',
+  list_services: '服务列表',
+  service_status: '服务状态',
+  top_processes: '进程占用',
+  system_events: '系统事件日志',
+  list_files: '列出文件',
+  read_file: '读取文件',
+  list_devices: '查设备台账',
+  ping: 'Ping',
+  check_port: '检测端口',
+  modbus_read: '读 Modbus 寄存器',
+  db_list: '业务库列表',
+  db_schema: '查表结构',
+  db_query: '查询业务库',
+  db_template: '执行查询模板',
+  code_list: '浏览源码目录',
+  code_search: '搜索源码',
+  code_read: '读取源码',
+}

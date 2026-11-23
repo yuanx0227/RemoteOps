@@ -1,13 +1,34 @@
 :root {
   --page-bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-muted: #f6f7f9;
+  --sidebar-bg: #f9fafb;
+  --text: #1f2329;
+  --text-secondary: #4e5969;
+  --text-muted: #86909c;
+  --border: #e5e6eb;
+  --border-strong: #c9cdd4;
+  --hover: #eef0f3;
+  --active: #e8f3ff;
+  --user-bubble: #eef4ff;
+  --code-bg: #fafbfc;
+  --code-inline-bg: #f0f1f4;
+  --mono: 'JetBrains Mono', Consolas, 'Courier New', monospace;
+  --header-height: 56px;
 }
 html, body, #app {
   margin: 0;
   height: 100%;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   background: var(--page-bg);
-  color: #303133;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
 }
+* {
+  box-sizing: border-box;
+}
+
+/* 管理类页面（评估、站点、账号）沿用的版式。 */
 .page {
   max-width: 1200px;
   margin: 0 auto;
@@ -38,20 +59,34 @@ html, body, #app {
 .mono {
   white-space: pre-wrap;
   word-break: break-all;
-  font-family: Consolas, 'Courier New', monospace;
+  font-family: var(--mono);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.55;
   margin: 0;
   max-height: 420px;
   overflow: auto;
-  background: #f6f8fa;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
   padding: 8px 10px;
-  border-radius: 4px;
+  border-radius: 6px;
 }
 .muted {
-  color: #909399;
+  color: var(--text-muted);
   font-size: 13px;
 }
 .clickable {
   cursor: pointer;
+}
+
+/* 滚动条细一些，和常见 AI 工具一致。 */
+.scroll-thin::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 4px;
+}
+.scroll-thin:hover::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
 }
