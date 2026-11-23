@@ -40,7 +40,7 @@ docs/adr/               设计决定
 - Node.js 18 以上（只在构建 Web 端时需要）
 - PostgreSQL 13 以上（云端的数据库）
 - 云端服务器上装好 `git`（读 Gitea 上的代码）和 `svn`（读 SVN 上的代码）命令行，只用到哪种装哪种
-- 执行器支持 Linux 和 Windows Server，用 self-contained 发布后现场不需要装 .NET。Linux 上读 journal 需要 root 或 `systemd-journal` 组；Windows 上读事件日志、服务详情建议用管理员账号运行
+- 执行器支持 Linux 和 Windows Server，用 self-contained 发布后现场不需要装 .NET。Windows 发布版要求以管理员身份运行（启停服务、读事件日志和服务详情都需要），双击会弹出 UAC 确认；Linux 上启停服务、读 journal 需要 root
 - 依赖政策（ADR-0005）：执行器只引入数据库驱动（SqlClient、MySqlConnector、Npgsql、达梦 DmProvider），人大金仓用现场提供的厂商驱动；云端和 Web 端可以用依赖
 
 ## 在本机跑起来
@@ -119,7 +119,7 @@ dotnet test
 4. 按现场实际情况填写 `devices.json`。**台账越全，agent 越准**。备注里尽量写清寄存器含义、上级网关、常见故障。
 5. 跨项目的排障经验、站点说明写进 `src/RemoteOps.Cloud/knowledge/`。和版本有关的内容（错误码、配置项、流程状态、计算公式）请研发写进产品仓库的研发文档目录。
 6. **先自检**：`RemoteOps.Executor --check`（Windows 上是 `RemoteOps.Executor.exe --check`）。它不连云端，只在本机检查配置、中文编码、系统工具和可读的位置，并对每个配置或发现的业务库执行一次 `SELECT 1`；有问题会标出 `[失败]`。
-7. 现阶段直接在前台运行执行器。注册成系统服务（systemd / Windows Service）以后再做。
+7. 现阶段直接在前台运行执行器：Windows 上双击或「以管理员身份运行」（会弹出 UAC 确认；用计划任务开机启动时要勾选「使用最高权限运行」），Linux 上用 root 运行。不是管理员 / root 时，启动日志和 `--check` 都会提示，运维确认的启停服务会因权限不足失败。注册成系统服务（systemd / Windows Service）以后再做。
 
 ## 让 agent 读源码和研发文档（ADR-0006）
 
@@ -141,7 +141,7 @@ agent 查到「服务停了」这类问题、或者运维让它启动 / 重启�
 
 **不需要配置**：执行器默认提供 `service_control`，能访问站点的运维都可以确认。某个站点不允许任何变更时，在它的 `executor.json` 里设 `"allowChanges": false`，「站点管理」的「变更」一列会显示「已关闭」。
 
-**限制和留痕**：agent 正在回答、或者有变更正在执行时不能确认；一个 case 里同时最多 3 个待确认的请求。服务名做字符校验，拼进命令时无法注入；Windows 上不带 `-Force`，有依赖服务时会失败而不是连带停掉别的服务。执行器账号没有权限时（例如 Windows 上不是管理员）会执行失败，失败原因会显示在确认框里。每次变更的请求、确认人、调用 ID 和执行结果记在云端的 `change_requests` 表和 case 事件里，执行器的 `audit.log` 也记了确认人和 case 编号。
+**限制和留痕**：agent 正在回答、或者有变更正在执行时不能确认；一个 case 里同时最多 3 个待确认的请求。服务名做字符校验，拼进命令时无法注入；Windows 上不带 `-Force`，有依赖服务时会失败而不是连带停掉别的服务。执行器要以管理员 / root 运行（Windows 发布版会自己要求提权），否则会因权限不足失败，确认框里会显示原因和提示。每次变更的请求、确认人、调用 ID 和执行结果记在云端的 `change_requests` 表和 case 事件里，执行器的 `audit.log` 也记了确认人和 case 编号。
 
 **风险**：执行器只认「有确认」，分辨不出确认是不是伪造的。云端被攻破、或者有人能篡改 `ws://` 上的消息时，可以启停执行器所在服务器上的任何服务。所以连接要尽快改成 `wss://`；对停服敏感的站点设 `allowChanges: false`。
 

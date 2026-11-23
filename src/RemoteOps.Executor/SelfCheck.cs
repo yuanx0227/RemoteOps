@@ -32,10 +32,20 @@ public static class SelfCheck
             failures += await Step($"连接业务库 {db.Id}", () => Call(registry, "db_query", new JsonObject { ["database"] = db.Id, ["sql"] = sql }));
         }
 
-        Console.WriteLine(options.AllowChanges
-            ? "[说明] 变更：允许启动、停止、重启服务，每次都要运维在 Web 端确认（executor.json 里 allowChanges 设为 false 可关闭）"
-            : "[说明] 变更：已关闭（allowChanges: false），执行器只做只读操作");
-        Console.WriteLine();
+        if (!options.AllowChanges)
+        {
+            Console.WriteLine("[说明] 变更：已关闭（allowChanges: false），执行器只做只读操作");
+            Console.WriteLine();
+        }
+        else
+        {
+            // 启停服务要管理员 / root 权限，没有的话运维确认了也会执行失败。
+            failures += await Step("变更：运行权限", () => Environment.IsPrivilegedProcess
+                ? Task.FromResult("以管理员 / root 身份运行，可以启动、停止、重启服务（每次都要运维在 Web 端确认）")
+                : throw new InvalidOperationException(
+                    "当前不是以" + (OperatingSystem.IsWindows() ? "管理员身份" : " root ") + "运行，启停服务会因为权限不足失败。" +
+                    "请提权运行执行器；不需要变更就在 executor.json 里设 allowChanges: false"));
+        }
 
         Console.WriteLine(failures == 0 ? "自检通过。" : $"自检发现 {failures} 个问题，见上面的 [失败]。");
         return failures == 0 ? 0 : 2;

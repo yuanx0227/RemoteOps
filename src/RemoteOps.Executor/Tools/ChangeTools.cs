@@ -54,6 +54,13 @@ public sealed class ServiceControlTool : ToolBase
         _runner = new CommandRunner(TimeSpan.FromSeconds(ctx.Options.ChangeTimeoutSeconds));
     }
 
+    /// <summary>执行器没有管理员 / root 权限时，失败原因多半就是权限不足，直接说出来，免得 agent 和运维再去查。</summary>
+    public static string PrivilegeHint => Environment.IsPrivilegedProcess
+        ? ""
+        : OperatingSystem.IsWindows()
+            ? "\n[提示] 执行器当前不是以管理员身份运行，Windows 上启停服务需要管理员权限。请用管理员身份重新启动执行器（发布版双击会弹出 UAC 确认）。"
+            : "\n[提示] 执行器当前不是以 root 运行，启停服务需要 root 权限（或配置 polkit 授权）。";
+
     public override async Task<string> ExecuteAsync(JsonObject args, CancellationToken ct)
     {
         string name = Validate.Name(Args.Required(args, "name"), "服务名");
@@ -75,7 +82,7 @@ public sealed class ServiceControlTool : ToolBase
                 : await _runner.RunAsync("systemctl", new[] { action, "--no-ask-password", "--", name }, ct);
             if (result.TimedOut || result.ExitCode != 0)
             {
-                throw new ToolException($"{verb}服务 {name} 失败：\n{result.Combined()}");
+                throw new ToolException($"{verb}服务 {name} 失败：\n{result.Combined()}{PrivilegeHint}");
             }
 
             await Task.Delay(TimeSpan.FromSeconds(3), ct);

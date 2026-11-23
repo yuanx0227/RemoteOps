@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Windows 发布版执行器要求以管理员身份运行：启动、停止、重启服务，读事件日志和服务详情都需要。
+  双击运行时会弹出 UAC 确认；计划任务里要勾选「使用最高权限运行」，注册成服务（LocalSystem）则不受影响。
+  只在 self-contained 发布 Windows 版时使用（见 RemoteOps.Executor.csproj），本机 dotnet run / 测试不受影响。
+-->
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity version="1.0.0.0" name="RemoteOps.Executor" />
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
+    <security>
+      <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 / 11 / Server 2016 及以上 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+</assembly>

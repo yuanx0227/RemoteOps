@@ -20,6 +20,14 @@
     <AllowedReferenceRelatedFileExtensions>.none</AllowedReferenceRelatedFileExtensions>
   </PropertyGroup>
 
+  <!--
+    Windows 发布版要求以管理员身份运行（启停服务需要），见 app.manifest。
+    只在发布 Windows 版时加：本机 dotnet run 和测试不用提权。
+  -->
+  <PropertyGroup Condition="'$(SelfContained)' == 'true' and $(RuntimeIdentifier.StartsWith('win'))">
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\RemoteOps.Protocol\RemoteOps.Protocol.csproj" />
   </ItemGroup>

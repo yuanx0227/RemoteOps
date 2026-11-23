@@ -47,6 +47,10 @@ Console.CancelKeyPress += (_, e) =>
 
 Log.Info($"RemoteOps 执行器 {ExecutorClient.Version} 启动：站点 {options.SiteId}，台账设备 {inventory.Devices.Count} 台，" +
          $"读文件范围：{(context.ReadDirs.Roots.Count == 0 ? "整台机器（敏感路径除外）" : context.ReadDirs.Roots.Count + " 个目录")}，业务库 {options.Databases.Count} 个");
+if (options.AllowChanges && !Environment.IsPrivilegedProcess)
+{
+    Log.Warn("执行器不是以" + (OperatingSystem.IsWindows() ? "管理员身份" : " root ") + "运行：运维确认后的启动、停止、重启服务会因为权限不足失败。");
+}
 
 await new ExecutorClient(options, registry).RunAsync(shutdown.Token);
 return 0;
