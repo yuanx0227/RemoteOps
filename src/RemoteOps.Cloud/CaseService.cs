@@ -71,6 +71,51 @@ public sealed class CaseService(
         return true;
     }
 
+    /// <summary>
+    /// 后台让模型根据第一个问题起一个简短标题，不阻塞建 case 和排查。
+    /// 失败就保留建 case 时的临时标题（问题的前 40 个字），只记日志。
+    /// </summary>
+    public void GenerateTitleInBackground(long caseId, string question) => _ = Task.Run(async () =>
+    {
+        try
+        {
+            Site site;
+            await using (AppDb db = await dbFactory.CreateDbContextAsync())
+            {
+                site = (await db.Cases.AsNoTracking().Include(c => c.Site).FirstAsync(c => c.Id == caseId)).Site!;
+            }
+
+            string? title = await TitleGenerator.GenerateAsync(llm, TitleLlm(LlmFor(site)), question, CancellationToken.None);
+            if (title is null)
+            {
+                return;
+            }
+
+            await using (AppDb db = await dbFactory.CreateDbContextAsync())
+            {
+                await db.Cases.Where(c => c.Id == caseId).ExecuteUpdateAsync(s => s.SetProperty(c => c.Title, title));
+            }
+
+            await EmitAsync(caseId, CaseEventKind.Title, new { title });
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "为 case {CaseId} 生成标题失败，保留临时标题", caseId);
+        }
+    });
+
+    /// <summary>起标题用不着思考：关掉思考模式（原来就不发送的保持不发送），超时也短一些。</summary>
+    private static LlmOptions TitleLlm(LlmOptions o) => new()
+    {
+        BaseUrl = o.BaseUrl,
+        Model = o.Model,
+        ApiKeyEnv = o.ApiKeyEnv,
+        Thinking = string.IsNullOrWhiteSpace(o.Thinking) ? null : "disabled",
+        ReasoningEffort = null,
+        MaxToolRounds = 0,
+        TimeoutSeconds = Math.Min(o.TimeoutSeconds, 30),
+    };
+
     public bool Cancel(long caseId)
     {
         if (_running.TryGetValue(caseId, out CancellationTokenSource? cts))

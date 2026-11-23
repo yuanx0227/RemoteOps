@@ -448,6 +448,7 @@ public static class Api
         db.Cases.Add(c);
         await db.SaveChangesAsync();
         await cases.AskAsync(c.Id, me.Id, question);
+        cases.GenerateTitleInBackground(c.Id, question);
         return Results.Ok(new { c.Id });
     }
 

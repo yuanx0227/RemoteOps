@@ -142,6 +142,9 @@ public static class CaseEventKind
     public const string Answer = "answer";
     public const string Error = "error";
     public const string Closed = "closed";
+
+    /// <summary>模型生成的 case 标题（建 case 后异步生成，生成前先用问题的前几十个字）。</summary>
+    public const string Title = "title";
 }
 
 public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)

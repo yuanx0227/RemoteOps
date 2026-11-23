@@ -117,7 +117,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, CopyDocument, Cpu, Menu, WarningFilled } from '@element-plus/icons-vue'
 import { api, formatSeconds, formatTime, ratingText, ratingType } from '../api'
-import { loadCases } from '../caseStore'
+import { caseStore, loadCases } from '../caseStore'
 import { copyText } from '../markdown'
 import Composer from '../components/Composer.vue'
 import MarkdownView from '../components/MarkdownView.vue'
@@ -144,7 +144,7 @@ const turns = computed(() => {
   const out = []
   let cur = null
   for (const e of events.value) {
-    if (e.kind === 'progress') continue
+    if (e.kind === 'progress' || e.kind === 'title') continue
     if (e.kind === 'closed') {
       out.push({ id: e.id, closed: e })
       cur = null
@@ -163,7 +163,7 @@ const turns = computed(() => {
 })
 
 const progressText = computed(() => {
-  const last = events.value[events.value.length - 1]
+  const last = events.value.filter((e) => e.kind !== 'title').pop()
   if (last?.kind === 'progress') return last.data.text
   if (last?.kind === 'tool') return '分析工具结果……'
   return '思考中……'
@@ -190,7 +190,15 @@ function addEvent(e) {
   if (events.value.some((x) => x.id === e.id)) return
   events.value.push(e)
   if (e.kind === 'closed') reload()
+  if (e.kind === 'title') setTitle(e.data.title)
   scrollToBottom()
+}
+
+/** 标题是建 case 后异步生成的，收到后同步更新头部和左侧列表，不用等列表定时刷新。 */
+function setTitle(title) {
+  if (kase.value) kase.value.title = title
+  const item = caseStore.cases.find((c) => String(c.id) === String(props.id))
+  if (item) item.title = title
 }
 
 async function reload() {
