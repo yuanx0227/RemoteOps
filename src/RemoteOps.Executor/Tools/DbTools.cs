@@ -143,7 +143,7 @@ public static class DbAccess
     /// <summary>表名、模式名只允许字母、数字、下划线等，拼进系统表查询时不可能注入。</summary>
     public static string Identifier(string value, string what)
     {
-        if (!Regex.IsMatch(value, @"^[\p{L}\p{N}_$#]{1,128}$"))
+        if (!Regex.IsMatch(value, @"^[\p{L}\p{N}_$#]{1,128}\z"))
         {
             throw new ToolException($"{what}“{value}”包含不允许的字符。");
         }

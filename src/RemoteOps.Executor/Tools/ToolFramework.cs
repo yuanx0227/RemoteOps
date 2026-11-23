@@ -113,11 +113,13 @@ public static class Args
 /// <summary>
 /// 名称类参数的白名单校验，保证拼进命令或脚本时不可能注入。
 /// 不允许以 - 开头：否则会被命令当成选项，例如服务名 "-Hroot@host" 会让 systemctl 通过 SSH 查询另一台主机。
+/// 允许中间出现 $（SQL Server 命名实例的服务名是 MSSQL$实例名），它在 PowerShell 单引号字符串和参数列表里都没有特殊含义。
+/// 结尾用 \z 而不是 $：$ 会匹配末尾换行符之前的位置，"nginx\n" 也能通过。
 /// </summary>
 public static class Validate
 {
-    private static readonly Regex NameRegex = new(@"^[A-Za-z0-9_.@][A-Za-z0-9_.@\-]{0,127}$", RegexOptions.Compiled);
-    private static readonly Regex SourceRegex = new(@"^[A-Za-z0-9_.@][A-Za-z0-9_.@\- ]{0,127}$", RegexOptions.Compiled);
+    private static readonly Regex NameRegex = new(@"^[A-Za-z0-9_.@][A-Za-z0-9_.@$\-]{0,127}\z", RegexOptions.Compiled);
+    private static readonly Regex SourceRegex = new(@"^[A-Za-z0-9_.@][A-Za-z0-9_.@$\- ]{0,127}\z", RegexOptions.Compiled);
 
     public static string Name(string value, string what) =>
         NameRegex.IsMatch(value) ? value : throw new ToolException($"{what}包含不允许的字符：{value}");
@@ -158,11 +160,13 @@ public sealed class ToolRegistry
             status = ToolStatus.Denied;
             output = $"未知工具：{call.Tool}";
         }
-        else if (tool.Definition.Risk != RiskLevel.ReadOnly && call.Approval is null)
+        else if (tool.Definition.Risk != RiskLevel.ReadOnly)
         {
-            // TODO 二期：校验 approval 的签名和有效期，并执行工具声明的前置条件检查。
+            // 在 approval 的签名校验实现之前（二期），云端发来的 approval 不可信：云端被攻破时可以随便伪造一个。
+            // 所以变更类工具一律拒绝，不看 approval。
+            // TODO 二期：校验 approval 的签名和有效期，并执行工具声明的前置条件检查，通过后才执行。
             status = ToolStatus.Denied;
-            output = "该操作需要运维人员确认后才能执行。";
+            output = "执行器当前只允许只读操作，变更需要运维人员在现场执行。";
         }
         else
         {

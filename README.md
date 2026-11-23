@@ -28,6 +28,8 @@ src/
     Data/               数据库模型和迁移（PostgreSQL）
     knowledge/          知识库（Markdown）：common/ 全站点通用，<站点ID>/ 站点专属
   RemoteOps.ModbusSim/  Modbus TCP 模拟器，没有真实设备时用来测试
+tests/
+  RemoteOps.Executor.Tests/  执行器安全边界的单元测试（SQL 语句检查、路径、地址白名单、参数校验、脱敏）
 web/                    Web 端（Vue 3 + Element Plus），构建后输出到云端的 wwwroot
 docs/adr/               设计决定
 ```
@@ -84,6 +86,14 @@ dotnet run --project src/RemoteOps.Executor
 「排查」→「新建排查」→ 选 A厂，输入「2号线主PLC好像停了，帮我看看」。模拟器里 2号线主 PLC 的寄存器 20（运行状态）固定是 2（故障），可以看 agent 能不能查台账、读寄存器，并对照台账备注得出结论。排查过程（每次工具调用的参数和结果）实时显示，可以随时追问或停止。
 
 开发 Web 端时可以 `cd web && npm run dev`，打开 http://localhost:5173，接口会转发到本机云端。
+
+## 运行测试
+
+```bash
+dotnet test
+```
+
+测试覆盖执行器的安全边界：SQL 语句检查的绕过写法、读文件的路径穿越和符号链接、ping / check_port / modbus_read 的地址白名单、拼进命令的参数校验、脱敏、变更类工具一律拒绝。改动 `src/RemoteOps.Executor/` 下的安全相关代码前后都要跑一遍；发现新的绕过写法，先加一条失败的测试再修。Windows 上创建文件符号链接需要管理员或开发者模式，没有权限时对应用例会跳过。
 
 ## 接入一个真实站点
 

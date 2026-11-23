@@ -236,7 +236,10 @@ public sealed class Redactor
     {
         Add(@"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----", "[私钥已脱敏]");
         Add(@"(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*", "Bearer ***");
-        Add(@"(?i)(""?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)""?\s*[=:]\s*""?)[^\s"",;]+", "${1}***");
+        // 值可能带空格（连接串、YAML、JSON 里的密码），所以引号里的取到结束引号，不带引号的取到 , ; 或行尾。宁可多遮一些。
+        Add(@"(?i)(""?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)""?\s*[=:]\s*)(""[^""\r\n]*""|'[^'\r\n]*'|[^\r\n,;""]+)", "${1}***");
+        // URL 里的账号密码，例如 postgres://admin:密码@host、jdbc:mysql://root:密码@db。
+        Add(@"(?i)\b([a-z][a-z0-9+.\-]*://[^\s:/@]+:)[^\s@/]+@", "${1}***@");
         Add(@"(?<!\d)\d{17}[\dXx](?!\d)", "[身份证号]");
         Add(@"(?<!\d)1[3-9]\d{9}(?!\d)", "[手机号]");
         foreach (RedactionRule rule in extraRules)
