@@ -105,6 +105,8 @@ dotnet test
    dotnet publish src/RemoteOps.Executor -c Release -r win-x64   --self-contained -o out/executor-win
    ```
 
+   发布结果是一个压缩过的单文件程序（Windows 约 40MB、Linux 约 53MB）加上 `executor.json`、`devices.json`，现场不需要装 .NET。没有用裁剪来进一步缩小，原因见 `RemoteOps.Executor.csproj` 里的注释。
+
 3. **修改现场的 `executor.json`**（这就是本地策略，云端改不了）：
    - `siteId`、`token`、`cloudUrl`
    - `allowedReadDirs`（可选）：不配置时 agent 可以读整台机器的文件（敏感路径除外）；配置了就只能读这些目录，给要求严格的站点用
@@ -116,7 +118,8 @@ dotnet test
    - `databases[].connectionString` 里同样可以用 `{from:文件路径#键}` 引用产品配置（`appsettings.json` 用 `ConnectionStrings:Default`，`web.config` 写连接名，`application.yml` / `.properties` 用 `spring.datasource.password` 这样的点分路径；引用的值可以是完整连接串或 JDBC URL）。配置里的密码是加密的（`ENC(...)`）时读不了，只能直接写
 4. 按现场实际情况填写 `devices.json`。**台账越全，agent 越准**。备注里尽量写清寄存器含义、上级网关、常见故障。
 5. 跨项目的排障经验、站点说明写进 `src/RemoteOps.Cloud/knowledge/`。和版本有关的内容（错误码、配置项、流程状态、计算公式）请研发写进产品仓库的研发文档目录。
-6. 现阶段直接在前台运行执行器。注册成系统服务（systemd / Windows Service）以后再做。
+6. **先自检**：`RemoteOps.Executor --check`（Windows 上是 `RemoteOps.Executor.exe --check`）。它不连云端，只在本机检查配置、中文编码、系统工具和可读的位置，并对每个配置或发现的业务库执行一次 `SELECT 1`；有问题会标出 `[失败]`。
+7. 现阶段直接在前台运行执行器。注册成系统服务（systemd / Windows Service）以后再做。
 
 ## 让 agent 读源码和研发文档（ADR-0006）
 

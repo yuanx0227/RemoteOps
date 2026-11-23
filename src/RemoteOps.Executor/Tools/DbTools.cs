@@ -193,7 +193,7 @@ public sealed class DbListTool(ExecutorContext ctx) : ToolBase(
                           "配置文件里的密码已脱敏，你看不到：连接串里的密码写成 {from:配置文件路径#键}，" +
                           "整个连接串都在配置文件里时 connection 直接写 {from:配置文件路径#键}（JDBC URL 也可以，账号密码在单独的键里时用 user / password 参数）。" +
                           "键的写法：appsettings.json 用 ConnectionStrings:Default，web.config 写连接名，yml / properties 用 spring.datasource.password 这样的点分路径。" +
-                          "只能连本机、设备台账里的主机和内网地址，引用的文件必须在允许读取的目录内。");
+                          "只能连本机、设备台账里的主机和内网地址，引用的文件和 read_file 受同样的读取限制。");
         }
         else
         {

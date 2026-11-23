@@ -5,6 +5,21 @@
     <RootNamespace>RemoteOps.Executor</RootNamespace>
   </PropertyGroup>
 
+  <!--
+    self-contained 发布时打成单个压缩的 exe（约 40MB，不打包时约 89MB、240 多个文件）。
+    没有用裁剪（PublishTrimmed）：能再小一半，但 SqlClient、达梦驱动有裁剪警告，人大金仓的厂商驱动是运行时加载的，
+    裁掉的框架代码可能在现场才报缺方法，没法在这里测到。
+  -->
+  <PropertyGroup Condition="'$(SelfContained)' == 'true'">
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <!-- 引用项目（RemoteOps.Protocol）的 .pdb 也不要带到发布目录。 -->
+    <AllowedReferenceRelatedFileExtensions>.none</AllowedReferenceRelatedFileExtensions>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\RemoteOps.Protocol\RemoteOps.Protocol.csproj" />
   </ItemGroup>

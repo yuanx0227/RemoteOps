@@ -13,7 +13,10 @@ catch
     // 以服务方式运行时没有控制台，忽略。
 }
 
-string configPath = args.Length > 0 ? args[0] : Path.Combine(AppContext.BaseDirectory, "executor.json");
+// --check：不连云端，只检查配置、驱动和本机环境，现场部署后先跑一遍。
+bool check = args.Contains("--check");
+string[] rest = args.Where(a => a != "--check").ToArray();
+string configPath = rest.Length > 0 ? rest[0] : Path.Combine(AppContext.BaseDirectory, "executor.json");
 
 ExecutorOptions options;
 try
@@ -29,6 +32,11 @@ catch (Exception ex)
 Inventory inventory = Inventory.Load(options.Resolve(options.InventoryFile));
 var context = new ExecutorContext(options, inventory);
 ToolRegistry registry = ToolFactory.Create(context);
+
+if (check)
+{
+    return await SelfCheck.RunAsync(options, context, registry);
+}
 
 using var shutdown = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
