@@ -42,7 +42,7 @@ public sealed class LlmClient(HttpClient http)
             body["reasoning_effort"] = options.ReasoningEffort;
         }
 
-        string json = body.ToJsonString();
+        string json = body.ToJsonString(ContextManager.Json);
         string url = options.BaseUrl.TrimEnd('/') + "/chat/completions";
         string? apiKey = string.IsNullOrWhiteSpace(options.ApiKeyEnv) ? null : Environment.GetEnvironmentVariable(options.ApiKeyEnv);
 

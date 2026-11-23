@@ -86,7 +86,7 @@ public sealed class CaseService(
                 site = (await db.Cases.AsNoTracking().Include(c => c.Site).FirstAsync(c => c.Id == caseId)).Site!;
             }
 
-            string? title = await TitleGenerator.GenerateAsync(llm, TitleLlm(LlmFor(site)), question, CancellationToken.None);
+            string? title = await TitleGenerator.GenerateAsync(llm, LlmFor(site).ForSmallTask(30), question, CancellationToken.None);
             if (title is null)
             {
                 return;
@@ -104,18 +104,6 @@ public sealed class CaseService(
             logger.LogWarning(ex, "为 case {CaseId} 生成标题失败，保留临时标题", caseId);
         }
     });
-
-    /// <summary>起标题用不着思考：关掉思考模式（原来就不发送的保持不发送），超时也短一些。</summary>
-    private static LlmOptions TitleLlm(LlmOptions o) => new()
-    {
-        BaseUrl = o.BaseUrl,
-        Model = o.Model,
-        ApiKeyEnv = o.ApiKeyEnv,
-        Thinking = string.IsNullOrWhiteSpace(o.Thinking) ? null : "disabled",
-        ReasoningEffort = null,
-        MaxToolRounds = 0,
-        TimeoutSeconds = Math.Min(o.TimeoutSeconds, 30),
-    };
 
     public bool Cancel(long caseId)
     {
@@ -164,7 +152,7 @@ public sealed class CaseService(
 
             string? conclusion = await LastAnswerAsync(caseId);
             LessonDraft? lesson = await LessonExtractor.ExtractAsync(
-                llm, TitleLlm(LlmFor(@case.Site!)), @case.Title, conclusion, rootCause,
+                llm, LlmFor(@case.Site!).ForSmallTask(60), @case.Title, conclusion, rootCause,
                 await memory.LoadForPromptAsync(@case.SiteId, CancellationToken.None), CancellationToken.None);
             if (lesson is null)
             {
@@ -307,6 +295,7 @@ public sealed class CaseService(
             ReasoningEffort = site.LlmReasoningEffort == "-" ? null : site.LlmReasoningEffort ?? global.ReasoningEffort,
             MaxToolRounds = global.MaxToolRounds,
             TimeoutSeconds = global.TimeoutSeconds,
+            ContextWindowTokens = global.ContextWindowTokens,
         };
     }
 

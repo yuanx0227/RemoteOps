@@ -28,6 +28,14 @@ public sealed class AgentSession(
 {
     private const int MaxCloudOutputChars = 8000;
 
+    // 用模型返回的真实 token 用量校准「多少字符一个 token」，用来估算什么时候该压缩。
+    private double _charsPerToken = ContextManager.DefaultCharsPerToken;
+    private int _toolsChars;
+    private int _lastRequestChars;
+
+    /// <summary>最近一次调用模型时上下文用了多少 token（输入 + 输出），界面上显示。</summary>
+    private int? _contextUsed;
+
     public async Task<TurnStats> RunAsync(JsonArray history, string question, CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();
@@ -35,6 +43,7 @@ public sealed class AgentSession(
         history.Add(new JsonObject { ["role"] = "user", ["content"] = question });
 
         JsonArray tools = BuildTools();
+        _toolsChars = ContextManager.Size(tools);
         Dictionary<string, ICloudTool> cloud = cloudTools.ToDictionary(t => t.Name);
         int maxRounds = llmOptions.MaxToolRounds;
 
@@ -43,15 +52,23 @@ public sealed class AgentSession(
             bool lastRound = round >= maxRounds;
             if (lastRound)
             {
-                history.Add(new JsonObject
-                {
-                    ["role"] = "user",
-                    ["content"] = "已达到本次排查的工具调用上限。请不要再调用工具，基于已有证据给出结论，并说明还缺哪些信息。",
-                });
+                history.Add(new JsonObject { ["role"] = "user", ["content"] = ContextManager.ToolLimitNotice });
             }
 
-            await emit(CaseEventKind.Progress, new { text = round == 0 ? "思考中……" : $"第 {round + 1} 轮分析……" });
-            LlmReply reply = await llm.ChatAsync(llmOptions, WithSystemPrompt(history), tools, ct);
+            await emit(CaseEventKind.Progress, new { text = round == 0 ? "思考中……" : $"第 {round + 1} 轮分析……", context = ContextInfo() });
+            LlmReply reply;
+            try
+            {
+                reply = await llm.ChatAsync(llmOptions, await BuildRequestAsync(history, aggressive: false, ct), tools, ct);
+            }
+            catch (LlmException ex) when (ContextManager.IsContextOverflow(ex.Message))
+            {
+                // 估算的长度不准（不同模型的 token 换算不同）时的兜底：把以前的轮次全部总结掉，再试一次。
+                reply = await llm.ChatAsync(llmOptions, await BuildRequestAsync(history, aggressive: true, ct), tools, ct);
+            }
+
+            Calibrate(reply.Usage);
+
             JsonObject message = reply.Message;
             history.Add(message); // 完整保留，包括 DeepSeek 的 reasoning_content
 
@@ -73,7 +90,7 @@ public sealed class AgentSession(
                     answer = "已达到工具调用上限，仍未得出结论。请缩小问题范围，或补充更多现象后再问。";
                 }
 
-                await emit(CaseEventKind.Answer, new { text = answer, usage = reply.Usage });
+                await emit(CaseEventKind.Answer, new { text = answer, usage = reply.Usage, context = ContextInfo() });
                 return new TurnStats(toolCalls, stopwatch.Elapsed.TotalSeconds);
             }
 
@@ -174,6 +191,78 @@ public sealed class AgentSession(
         {
             return (ToolStatus.Error, $"[error] {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// 组装这次请求的消息：裁剪后的历史加上系统提示词。超过长度上限时先把较早的轮次总结掉（会改写 history，随 case 保存）。
+    /// aggressive：模型已经报过超长，上限减半，并且总结掉当前轮以外的所有轮次。
+    /// </summary>
+    private async Task<JsonArray> BuildRequestAsync(JsonArray history, bool aggressive, CancellationToken ct)
+    {
+        double window = llmOptions.ContextWindowTokens * ContextManager.CompactAt * (aggressive ? 0.5 : 1);
+        int budget = (int)(window * _charsPerToken) - systemPrompt.Length - _toolsChars;
+        JsonArray prepared = ContextManager.Prepare(history, budget);
+        if (ContextManager.Size(prepared) > budget || aggressive)
+        {
+            int end = ContextManager.CompactionEnd(history, aggressive ? 0 : ContextManager.KeepRecentTurns);
+            if (end > 0)
+            {
+                await emit(CaseEventKind.Progress, new { text = "对话较长，正在压缩早期内容……" });
+                string summary = await SummarizeAsync(ContextManager.RenderForSummary(history, end, SummaryInputChars), ct);
+                ContextManager.ReplaceWithSummary(history, end, summary);
+                prepared = ContextManager.Prepare(history, budget);
+            }
+        }
+
+        JsonArray request = WithSystemPrompt(prepared);
+        _lastRequestChars = ContextManager.Size(request) + _toolsChars;
+        return request;
+    }
+
+    /// <summary>界面上显示的上下文用量；还没调用过模型时为空。</summary>
+    private object? ContextInfo() =>
+        _contextUsed is int used ? new { used, window = llmOptions.ContextWindowTokens } : null;
+
+    private void Calibrate(JsonObject? usage)
+    {
+        int prompt = Tokens(usage, "prompt_tokens");
+        if (prompt <= 0)
+        {
+            return; // 有的自部署模型不返回用量，沿用估算
+        }
+
+        int total = Tokens(usage, "total_tokens");
+        _contextUsed = total > 0 ? total : prompt + Tokens(usage, "completion_tokens");
+        if (_lastRequestChars > 0)
+        {
+            _charsPerToken = Math.Clamp(_lastRequestChars / (double)prompt, 0.8, 5);
+        }
+    }
+
+    private static int Tokens(JsonObject? usage, string name) =>
+        usage?[name] is JsonValue v && v.TryGetValue(out int n) ? n : 0;
+
+    private const int SummaryInputChars = 60_000;
+
+    private async Task<string> SummarizeAsync(string transcript, CancellationToken ct)
+    {
+        var messages = new JsonArray
+        {
+            new JsonObject
+            {
+                ["role"] = "system",
+                ["content"] = """
+                    下面是一个远程运维排查对话的早期部分，后面还要接着排查。请把它压缩成要点，供排查 agent 继续使用：
+                    运维问了什么、提出过什么要求；查过什么，得到哪些关键事实（保留具体的服务名、文件路径、库表名、编号、数值、时间）；
+                    已经确认的结论、已经排除的方向、还没确认的问题；运维提供的业务信息。
+                    用简洁的条目，不要寒暄，不超过 1500 字。如果里面已经有之前的摘要，把它合并进来。
+                    """,
+            },
+            new JsonObject { ["role"] = "user", ["content"] = transcript },
+        };
+        LlmReply reply = await llm.ChatAsync(llmOptions.ForSmallTask(120), messages, new JsonArray(), ct);
+        string summary = Text(reply.Message["content"]) ?? "";
+        return summary.Trim().Length > 0 ? summary : throw new LlmException("压缩对话历史时模型没有返回摘要。");
     }
 
     private JsonArray WithSystemPrompt(JsonArray history)

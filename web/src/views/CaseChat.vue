@@ -4,6 +4,22 @@
       <header class="chat-head">
         <SidebarToggle />
         <span class="title-text" :title="kase.title">{{ kase.title }}</span>
+        <el-tooltip v-if="contextUsage" placement="bottom" :show-after="150">
+          <template #content>
+            <div class="ctx-tip">
+              <div class="ctx-tip-title">上下文窗口：</div>
+              <div>{{ contextUsage.percent }}% 已用</div>
+              <div>已用 {{ kTokens(contextUsage.used) }} tokens，共 {{ kTokens(contextUsage.window) }}</div>
+            </div>
+          </template>
+          <span class="ctx-ring" :class="{ high: contextUsage.percent >= 75 }" tabindex="0" :aria-label="`上下文已用 ${contextUsage.percent}%`">
+            <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+              <circle cx="9" cy="9" r="7" fill="none" stroke="var(--border-strong)" stroke-width="2" />
+              <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                :stroke-dasharray="`${ringLength * contextUsage.percent / 100} ${ringLength}`" transform="rotate(-90 9 9)" />
+            </svg>
+          </span>
+        </el-tooltip>
         <span v-if="!shell.mobile" class="site-chip" :title="`${kase.site.name}（${kase.site.siteId}）`">
           <span class="dot" :class="{ online: siteOnline }" />{{ kase.site.name }}
         </span>
@@ -150,6 +166,17 @@ const text = ref('')
 const sending = ref(false)
 const failureReasons = ref([])
 const closing = reactive({ visible: false, rating: '', failureReason: '', rootCause: '', loading: false })
+// 上下文用量：取最近一次带用量的事件（每次调用模型后更新，模型返回的真实 token 数）。
+const ringLength = 2 * Math.PI * 7
+const contextUsage = computed(() => {
+  for (let i = events.value.length - 1; i >= 0; i--) {
+    const c = events.value[i].data?.context
+    if (c?.window) return { ...c, percent: Math.min(100, Math.round((c.used / c.window) * 100)) }
+  }
+  return null
+})
+const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+
 // 执行器是否在线看站点列表（侧栏加载时会取，定时刷新）。
 const siteOnline = computed(() => !!caseStore.sites.find((s) => s.id === kase.value?.site.id)?.online)
 const needsReason = computed(() => closing.rating && closing.rating !== 'correct')
@@ -351,6 +378,22 @@ onBeforeUnmount(() => source?.close())
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.ctx-ring {
+  display: inline-flex;
+  color: var(--text-secondary);
+  cursor: default;
+  outline: none;
+}
+.ctx-ring.high {
+  color: var(--el-color-warning);
+}
+.ctx-tip {
+  line-height: 1.7;
+  text-align: center;
+}
+.ctx-tip-title {
+  color: var(--el-text-color-placeholder);
 }
 .site-chip {
   display: inline-flex;
