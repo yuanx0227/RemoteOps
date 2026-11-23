@@ -1,0 +1,89 @@
+namespace RemoteOps.Cloud;
+
+/// <summary>云端配置，对应 appsettings.json 的 "RemoteOps" 节。站点、账号、case 都在数据库里。</summary>
+public sealed class CloudOptions
+{
+    /// <summary>全局默认的大模型配置；站点可以单独覆盖（例如要求私有化部署的电厂）。</summary>
+    public LlmOptions Llm { get; set; } = new();
+
+    /// <summary>单次现场工具调用等待执行器返回的超时时间。</summary>
+    public int ToolTimeoutSeconds { get; set; } = 60;
+
+    /// <summary>知识库目录：common/ 放通用知识，&lt;siteId&gt;/ 放站点专属知识，都是 Markdown。</summary>
+    public string KnowledgeDir { get; set; } = "knowledge";
+
+    /// <summary>知识库放进提示词的最大字符数。</summary>
+    public int MaxKnowledgeChars { get; set; } = 20000;
+
+    /// <summary>case 多久没有活动就自动关闭。</summary>
+    public int CaseIdleHours { get; set; } = 24;
+
+    /// <summary>首次启动、数据库里还没有账号时创建的管理员密码。留空则随机生成并打印到控制台。</summary>
+    public string? InitialAdminPassword { get; set; }
+
+    /// <summary>读取产品源码的配置。</summary>
+    public CodeOptions Code { get; set; } = new();
+
+    /// <summary>
+    /// 旧版配置文件里的站点。只在数据库里还没有任何站点时导入一次，之后在 Web 端管理。
+    /// </summary>
+    public List<LegacySite> Sites { get; set; } = new();
+}
+
+public sealed class LlmOptions
+{
+    /// <summary>OpenAI 兼容接口地址。DeepSeek 为 https://api.deepseek.com；自己部署（vLLM 等）时改成内网地址，例如 http://10.0.0.5:8000/v1。</summary>
+    public string BaseUrl { get; set; } = "https://api.deepseek.com";
+
+    public string Model { get; set; } = "deepseek-v4-pro";
+
+    /// <summary>从哪个环境变量读 API Key（不要把 Key 写进配置文件）。自己部署不需要 Key 时留空即可。</summary>
+    public string ApiKeyEnv { get; set; } = "DEEPSEEK_API_KEY";
+
+    /// <summary>DeepSeek 的思考模式："enabled" / "disabled"；留空则不发送该参数（自己部署的模型通常留空）。</summary>
+    public string? Thinking { get; set; } = "enabled";
+
+    /// <summary>思考强度："low" / "high" / "max"；留空则不发送。</summary>
+    public string? ReasoningEffort { get; set; } = "high";
+
+    /// <summary>一次提问内最多调用几轮工具。</summary>
+    public int MaxToolRounds { get; set; } = 15;
+
+    public int TimeoutSeconds { get; set; } = 300;
+}
+
+public sealed class CodeOptions
+{
+    /// <summary>源码快照的缓存目录。</summary>
+    public string CacheDir { get; set; } = "codecache";
+
+    /// <summary>快照多少天没用就清理。</summary>
+    public int CacheDays { get; set; } = 7;
+
+    /// <summary>分支最新代码的快照多久刷新一次（标签对应的快照不会变，不刷新）。</summary>
+    public int BranchRefreshMinutes { get; set; } = 60;
+
+    /// <summary>超过这个大小的文件不参与搜索。</summary>
+    public int MaxFileKb { get; set; } = 1024;
+
+    /// <summary>拉取 Gitea 仓库用的只读机器人账号。</summary>
+    public string? GitUsername { get; set; }
+
+    /// <summary>从哪个环境变量读 Gitea 访问令牌。</summary>
+    public string GitTokenEnv { get; set; } = "REMOTEOPS_GIT_TOKEN";
+
+    /// <summary>拉取 SVN 仓库用的只读账号。</summary>
+    public string? SvnUsername { get; set; }
+
+    /// <summary>从哪个环境变量读 SVN 密码。</summary>
+    public string SvnPasswordEnv { get; set; } = "REMOTEOPS_SVN_PASSWORD";
+}
+
+public sealed class LegacySite
+{
+    public string SiteId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public List<string> Aliases { get; set; } = new();
+    public string Token { get; set; } = "";
+    public string Description { get; set; } = "";
+}

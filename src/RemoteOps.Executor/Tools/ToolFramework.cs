@@ -1,0 +1,255 @@
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using RemoteOps.Protocol;
+
+namespace RemoteOps.Executor.Tools;
+
+public interface ITool
+{
+    ToolDefinition Definition { get; }
+    Task<string> ExecuteAsync(JsonObject args, CancellationToken ct);
+}
+
+public abstract class ToolBase : ITool
+{
+    protected ToolBase(string name, string description, JsonObject parameters, RiskLevel risk = RiskLevel.ReadOnly) =>
+        Definition = new ToolDefinition { Name = name, Description = description, Parameters = parameters, Risk = risk };
+
+    public ToolDefinition Definition { get; }
+
+    public abstract Task<string> ExecuteAsync(JsonObject args, CancellationToken ct);
+}
+
+/// <summary>工具参数的一项。</summary>
+public sealed record Prop(string Name, string Type, string Description, bool Required = false, string[]? Enum = null);
+
+/// <summary>生成 function calling 用的 JSON Schema。</summary>
+public static class Schema
+{
+    public static JsonObject Object(params Prop[] props)
+    {
+        var properties = new JsonObject();
+        var required = new JsonArray();
+        foreach (Prop p in props)
+        {
+            var o = new JsonObject { ["type"] = p.Type, ["description"] = p.Description };
+            if (p.Enum is { Length: > 0 })
+            {
+                var values = new JsonArray();
+                foreach (string v in p.Enum)
+                {
+                    values.Add(v);
+                }
+
+                o["enum"] = values;
+            }
+
+            properties[p.Name] = o;
+            if (p.Required)
+            {
+                required.Add(p.Name);
+            }
+        }
+
+        return new JsonObject { ["type"] = "object", ["properties"] = properties, ["required"] = required };
+    }
+}
+
+/// <summary>从 agent 传来的参数里取值。模型偶尔会把数字写成字符串，这里一并兼容。</summary>
+public static class Args
+{
+    public static string? Str(JsonObject args, string name)
+    {
+        JsonNode? node = args[name];
+        if (node is null)
+        {
+            return null;
+        }
+
+        if (node is JsonValue value && value.TryGetValue(out string? s))
+        {
+            return string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+        }
+
+        return node.ToJsonString();
+    }
+
+    public static string Required(JsonObject args, string name) =>
+        Str(args, name) ?? throw new ToolException($"缺少必填参数 {name}");
+
+    public static int Int(JsonObject args, string name, int defaultValue, int min, int max)
+    {
+        int result = defaultValue;
+        if (args[name] is JsonValue value)
+        {
+            if (value.TryGetValue(out int i))
+            {
+                result = i;
+            }
+            else if (value.TryGetValue(out double d))
+            {
+                result = (int)d;
+            }
+            else if (value.TryGetValue(out string? s) && int.TryParse(s, out int parsed))
+            {
+                result = parsed;
+            }
+        }
+
+        return Math.Clamp(result, min, max);
+    }
+
+    public static int? OptionalInt(JsonObject args, string name, int min, int max) =>
+        args[name] is null ? null : Int(args, name, min, min, max);
+
+    public static string OneOf(JsonObject args, string name, string defaultValue, params string[] allowed)
+    {
+        string value = (Str(args, name) ?? defaultValue).ToLowerInvariant();
+        return allowed.Contains(value) ? value : throw new ToolException($"参数 {name} 只能是：{string.Join("、", allowed)}");
+    }
+}
+
+/// <summary>
+/// 名称类参数的白名单校验，保证拼进命令或脚本时不可能注入。
+/// 不允许以 - 开头：否则会被命令当成选项，例如服务名 "-Hroot@host" 会让 systemctl 通过 SSH 查询另一台主机。
+/// </summary>
+public static class Validate
+{
+    private static readonly Regex NameRegex = new(@"^[A-Za-z0-9_.@][A-Za-z0-9_.@\-]{0,127}$", RegexOptions.Compiled);
+    private static readonly Regex SourceRegex = new(@"^[A-Za-z0-9_.@][A-Za-z0-9_.@\- ]{0,127}$", RegexOptions.Compiled);
+
+    public static string Name(string value, string what) =>
+        NameRegex.IsMatch(value) ? value : throw new ToolException($"{what}包含不允许的字符：{value}");
+
+    public static string Source(string value, string what) =>
+        SourceRegex.IsMatch(value) ? value : throw new ToolException($"{what}包含不允许的字符：{value}");
+}
+
+/// <summary>
+/// 工具注册表：检查工具是否存在、风险等级是否允许，执行后统一脱敏、截断、写审计。
+/// 这是现场的安全边界，云端说什么都要先过这里。
+/// </summary>
+public sealed class ToolRegistry
+{
+    private readonly Dictionary<string, ITool> _tools;
+    private readonly Redactor _redactor;
+    private readonly int _maxOutputChars;
+    private readonly AuditLog _audit;
+
+    public ToolRegistry(IEnumerable<ITool> tools, Redactor redactor, int maxOutputChars, AuditLog audit)
+    {
+        _tools = tools.ToDictionary(t => t.Definition.Name, StringComparer.Ordinal);
+        _redactor = redactor;
+        _maxOutputChars = maxOutputChars;
+        _audit = audit;
+    }
+
+    public List<ToolDefinition> Definitions => _tools.Values.Select(t => t.Definition).ToList();
+
+    public async Task<Envelope> ExecuteAsync(Envelope call, CancellationToken ct)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        string status;
+        string output;
+
+        if (call.Tool is null || !_tools.TryGetValue(call.Tool, out ITool? tool))
+        {
+            status = ToolStatus.Denied;
+            output = $"未知工具：{call.Tool}";
+        }
+        else if (tool.Definition.Risk != RiskLevel.ReadOnly && call.Approval is null)
+        {
+            // TODO 二期：校验 approval 的签名和有效期，并执行工具声明的前置条件检查。
+            status = ToolStatus.Denied;
+            output = "该操作需要运维人员确认后才能执行。";
+        }
+        else
+        {
+            try
+            {
+                output = await tool.ExecuteAsync(call.Args ?? new JsonObject(), ct);
+                status = ToolStatus.Ok;
+            }
+            catch (ToolException ex)
+            {
+                status = ToolStatus.Error;
+                output = ex.Message;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                status = ToolStatus.Error;
+                output = $"{ex.GetType().Name}: {ex.Message}";
+            }
+        }
+
+        try
+        {
+            output = Redactor.Truncate(_redactor.Apply(output), _maxOutputChars);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"脱敏失败，丢弃输出：{ex.Message}");
+            status = ToolStatus.Error;
+            output = "[脱敏处理失败，为安全起见已丢弃本次输出]";
+        }
+
+        stopwatch.Stop();
+        _audit.Write(new
+        {
+            time = DateTimeOffset.Now,
+            callId = call.CallId,
+            tool = call.Tool,
+            args = call.Args,
+            approvedBy = call.Approval?.By,
+            status,
+            durationMs = stopwatch.ElapsedMilliseconds,
+            outputChars = output.Length,
+        });
+
+        return new Envelope
+        {
+            Type = MessageTypes.ToolResult,
+            CallId = call.CallId,
+            Status = status,
+            Output = output,
+            DurationMs = stopwatch.ElapsedMilliseconds,
+        };
+    }
+}
+
+public static class ToolFactory
+{
+    public static ToolRegistry Create(ExecutorContext ctx)
+    {
+        var tools = new List<ITool>
+        {
+            new SystemOverviewTool(ctx),
+            new ListServicesTool(ctx),
+            new ServiceStatusTool(ctx),
+            new TopProcessesTool(),
+            new SystemEventsTool(ctx),
+            new ListFilesTool(ctx),
+            new ReadFileTool(ctx),
+            new ListDevicesTool(ctx),
+            new PingTool(ctx),
+            new CheckPortTool(ctx),
+            new ModbusReadTool(ctx),
+        };
+
+        // 没有配置业务库的站点，不向云端声明数据库工具。
+        if (ctx.Options.Databases.Count > 0)
+        {
+            tools.Add(new DbListTool(ctx));
+            tools.Add(new DbSchemaTool(ctx));
+            tools.Add(new DbQueryTool(ctx));
+            tools.Add(new DbTemplateTool(ctx));
+        }
+
+        return new ToolRegistry(
+            tools,
+            new Redactor(ctx.Options.ExtraRedactions),
+            ctx.Options.MaxOutputChars,
+            new AuditLog(ctx.Options.Resolve(ctx.Options.AuditLogFile)));
+    }
+}

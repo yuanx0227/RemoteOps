@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <AssemblyName>RemoteOps.Cloud</AssemblyName>
+    <RootNamespace>RemoteOps.Cloud</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RemoteOps.Protocol\RemoteOps.Protocol.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="knowledge\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Web 端由 web/ 目录 npm run build 生成；云端的内容根目录是程序目录，所以要复制到输出目录 -->
+    <Content Update="wwwroot\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.11">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="8.0.11" />
+  </ItemGroup>
+</Project>

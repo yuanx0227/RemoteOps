@@ -1,0 +1,11 @@
+bin/
+obj/
+out/
+.vs/
+.idea/
+*.user
+audit.log
+transcripts/
+codecache/
+node_modules/
+src/RemoteOps.Cloud/wwwroot/

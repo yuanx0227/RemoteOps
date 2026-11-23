@@ -1,0 +1,58 @@
+{
+  // 这个文件就是执行器的「本地策略」：只能在现场修改，云端改不了。
+
+  // 站点 ID 和令牌：在云端 Web 端的「站点管理」里创建站点时生成
+  "siteId": "site-a",
+  "token": "change-me-site-a",
+
+  // 云端地址。原型阶段在内网用 ws://，正式部署必须改成 wss://
+  "cloudUrl": "ws://127.0.0.1:5080/ws/executor",
+
+  // 允许 agent 读取的目录（日志目录、配置目录，只读）。Windows 示例："C:\\ProgramData\\Collector\\logs"
+  "allowedReadDirs": [
+    "/var/log"
+  ],
+
+  // 文件默认编码：utf-8 或 gbk
+  "fileEncoding": "utf-8",
+
+  // 现场产品的版本号来源（二选一），连接云端时上报，云端据此读取对应版本的源码
+  // "productVersionFile": "/opt/collector/VERSION",
+  // "productVersionAssembly": "C:\\Collector\\Collector.exe",
+
+  // 现场业务库。type：sqlserver / mysql / postgresql / dm（达梦）/ kingbase（人大金仓）
+  // 推荐使用只读账号；普通账号也能用，但执行器只做语句检查（见 docs/adr/0007）
+  "databases": [
+    // {
+    //   "id": "main",
+    //   "type": "sqlserver",
+    //   "connectionString": "Server=127.0.0.1;Database=Collector;User Id=ro_agent;Password=xxx;TrustServerCertificate=True",
+    //   "description": "采集平台业务库：设备、采集点、采集记录、流程状态",
+    //   "readOnlyAccount": true,
+    //   "deniedTables": [ "sys_user", "dbo.license" ],
+    //   "templates": [
+    //     {
+    //       "name": "设备最近采集记录",
+    //       "description": "按设备编号查最近 20 条采集记录，判断是否断数",
+    //       "sql": "SELECT TOP 20 collect_time, value, quality FROM collect_record WHERE device_code = @device ORDER BY collect_time DESC",
+    //       "parameters": [ { "name": "@device", "description": "设备编号，如 TH-0201" } ]
+    //     }
+    //   ]
+    // }
+    // 人大金仓需要厂商驱动（不使用 nuget.org 上的第三方包），例如：
+    // { "id": "kb", "type": "kingbase", "connectionString": "...",
+    //   "providerAssembly": "drivers/Kdbndp.dll", "providerFactoryType": "Kdbndp.KdbndpFactory" }
+  ],
+
+  "inventoryFile": "devices.json",
+  "maxOutputChars": 8000,
+  "commandTimeoutSeconds": 20,
+  "modbusMinIntervalMs": 1000,
+  "maxConcurrentCalls": 4,
+  "auditLogFile": "audit.log",
+
+  // 额外脱敏规则（可选）。内置规则已覆盖密码/令牌/私钥/手机号/身份证号
+  "extraRedactions": [
+    // { "pattern": "客户名称[:：]\\S+", "replacement": "客户名称:***" }
+  ]
+}

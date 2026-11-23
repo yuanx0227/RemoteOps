@@ -1,0 +1,200 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace RemoteOps.Cloud.Data;
+
+/// <summary>运维人员账号。管理员是全局角色，其他人按站点授权。</summary>
+public sealed class User
+{
+    public int Id { get; set; }
+    public string Username { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string PasswordHash { get; set; } = "";
+    public bool IsAdmin { get; set; }
+    public bool Disabled { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public List<UserSite> Sites { get; set; } = new();
+}
+
+/// <summary>站点。执行器用 SiteId + 令牌接入；令牌只保存哈希。</summary>
+public sealed class Site
+{
+    public int Id { get; set; }
+
+    /// <summary>站点标识，和执行器配置里的 siteId 一致。</summary>
+    public string SiteId { get; set; } = "";
+
+    public string Name { get; set; } = "";
+    public List<string> Aliases { get; set; } = new();
+    public string TokenHash { get; set; } = "";
+
+    /// <summary>站点概况，会放进提示词。</summary>
+    public string Description { get; set; } = "";
+
+    // ---- 产品代码仓库（读源码和研发文档用），不配置则不提供读代码的工具 ----
+
+    /// <summary>git 或 svn。</summary>
+    public string? RepoType { get; set; }
+
+    public string? RepoUrl { get; set; }
+
+    /// <summary>git 的分支名；svn 的路径，例如 trunk、branches/A厂定制。</summary>
+    public string? RepoBranch { get; set; }
+
+    /// <summary>由现场版本号得到标签的规则，{version} 会被替换。git 例如 v{version}；svn 例如 tags/{version}。</summary>
+    public string? TagPattern { get; set; }
+
+    /// <summary>研发文档在仓库里的目录，默认 docs/ops。</summary>
+    public string? DocsPath { get; set; }
+
+    // ---- 大模型覆盖：LlmBaseUrl 为空表示使用全局配置 ----
+
+    public string? LlmBaseUrl { get; set; }
+    public string? LlmModel { get; set; }
+    public string? LlmApiKeyEnv { get; set; }
+    public string? LlmThinking { get; set; }
+    public string? LlmReasoningEffort { get; set; }
+
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class UserSite
+{
+    public int UserId { get; set; }
+    public User? User { get; set; }
+    public int SiteId { get; set; }
+    public Site? Site { get; set; }
+}
+
+public static class CaseStatus
+{
+    public const string Open = "open";
+    public const string Closed = "closed";
+}
+
+/// <summary>结案评价：答对 / 部分对 / 答错。</summary>
+public static class CaseRating
+{
+    public const string Correct = "correct";
+    public const string Partial = "partial";
+    public const string Wrong = "wrong";
+    public static readonly string[] All = { Correct, Partial, Wrong };
+}
+
+/// <summary>没答对的原因，对应 README 评估表的最后一列。</summary>
+public static class FailureReason
+{
+    public static readonly string[] All = { "缺工具", "缺知识", "缺研发文档", "版本不对", "远程查不到", "其他" };
+}
+
+/// <summary>针对某个站点的一个问题的一次排查。</summary>
+public sealed class Case
+{
+    public long Id { get; set; }
+    public int SiteId { get; set; }
+    public Site? Site { get; set; }
+    public int UserId { get; set; }
+    public User? User { get; set; }
+
+    /// <summary>默认取第一个问题的前几十个字。</summary>
+    public string Title { get; set; } = "";
+
+    public string Status { get; set; } = CaseStatus.Open;
+
+    /// <summary>发给大模型的对话历史（不含系统提示词），JSON 数组。</summary>
+    public string Messages { get; set; } = "[]";
+
+    public int ToolCalls { get; set; }
+    public double AgentSeconds { get; set; }
+
+    /// <summary>最近一次提问时现场上报的产品版本。</summary>
+    public string? ProductVersion { get; set; }
+
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? ClosedAt { get; set; }
+    public string? Rating { get; set; }
+    public string? FailureReason { get; set; }
+
+    /// <summary>运维结案时填写的真实根因。</summary>
+    public string? RootCause { get; set; }
+
+    /// <summary>结案备注，例如「24 小时无活动，自动关闭」。</summary>
+    public string? CloseNote { get; set; }
+}
+
+/// <summary>排查过程中的一条记录：提问、进度、工具调用、结论、错误、结案。也是审计记录。</summary>
+public sealed class CaseEvent
+{
+    public long Id { get; set; }
+    public long CaseId { get; set; }
+    public DateTime Time { get; set; } = DateTime.UtcNow;
+    public string Kind { get; set; } = "";
+
+    /// <summary>JSON 对象。</summary>
+    public string Data { get; set; } = "{}";
+}
+
+public static class CaseEventKind
+{
+    public const string User = "user";
+    public const string Progress = "progress";
+    public const string Tool = "tool";
+    public const string Answer = "answer";
+    public const string Error = "error";
+    public const string Closed = "closed";
+}
+
+public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
+{
+    public DbSet<User> Users => Set<User>();
+    public DbSet<Site> Sites => Set<Site>();
+    public DbSet<UserSite> UserSites => Set<UserSite>();
+    public DbSet<Case> Cases => Set<Case>();
+    public DbSet<CaseEvent> CaseEvents => Set<CaseEvent>();
+
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<User>(e =>
+        {
+            e.ToTable("users");
+            e.HasIndex(x => x.Username).IsUnique();
+            e.Property(x => x.Username).HasMaxLength(64);
+            e.Property(x => x.DisplayName).HasMaxLength(64);
+        });
+
+        b.Entity<Site>(e =>
+        {
+            e.ToTable("sites");
+            e.HasIndex(x => x.SiteId).IsUnique();
+            e.Property(x => x.SiteId).HasMaxLength(64);
+            e.Property(x => x.Name).HasMaxLength(128);
+        });
+
+        b.Entity<UserSite>(e =>
+        {
+            e.ToTable("user_sites");
+            e.HasKey(x => new { x.UserId, x.SiteId });
+            e.HasOne(x => x.User).WithMany(u => u.Sites).HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Site).WithMany().HasForeignKey(x => x.SiteId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<Case>(e =>
+        {
+            e.ToTable("cases");
+            e.Property(x => x.Messages).HasColumnType("jsonb");
+            e.Property(x => x.Status).HasMaxLength(16);
+            e.HasIndex(x => new { x.Status, x.UpdatedAt });
+            e.HasOne(x => x.Site).WithMany().HasForeignKey(x => x.SiteId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        b.Entity<CaseEvent>(e =>
+        {
+            e.ToTable("case_events");
+            e.Property(x => x.Data).HasColumnType("jsonb");
+            e.Property(x => x.Kind).HasMaxLength(16);
+            e.HasIndex(x => new { x.CaseId, x.Id });
+            e.HasOne<Case>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+        });
+    }
+}

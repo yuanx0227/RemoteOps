@@ -1,0 +1,45 @@
+{
+  // 设备台账示例。前两台指向本机的 Modbus 模拟器（RemoteOps.ModbusSim，端口 5020），用来在没有真实设备时测试。
+  // allowDirect=false 的设备，agent 只能 ping / 检查端口，不能直接读寄存器。
+  "devices": [
+    {
+      "id": "plc-line2-01",
+      "name": "2号线主PLC（模拟）",
+      "type": "plc",
+      "host": "127.0.0.1",
+      "port": 5020,
+      "protocol": "modbus-tcp",
+      "unitId": 1,
+      "line": "2号线",
+      "location": "2号线电控柜",
+      "allowDirect": true,
+      "notes": "保持寄存器 0-9 为配方参数；寄存器 20 为运行状态（0 停止/1 运行/2 故障）"
+    },
+    {
+      "id": "th-line2-01",
+      "name": "2号线温湿度变送器01（模拟）",
+      "type": "sensor",
+      "host": "127.0.0.1",
+      "port": 5020,
+      "protocol": "modbus-tcp",
+      "unitId": 2,
+      "line": "2号线",
+      "location": "2号线烘干段",
+      "allowDirect": true,
+      "notes": "输入寄存器 0 = 温度×10（℃），1 = 湿度×10（%RH）；挂在网关 GW-02 下"
+    },
+    {
+      "id": "gw-02",
+      "name": "2号线采集网关 GW-02",
+      "type": "gateway",
+      "host": "192.168.10.12",
+      "port": 502,
+      "protocol": "modbus-tcp",
+      "unitId": 1,
+      "line": "2号线",
+      "location": "2号线电控柜",
+      "allowDirect": false,
+      "notes": "汇聚 2号线全部传感器；采集服务日志在服务器 /var/log/collector/ 下"
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 云端与执行器共用的消息协议。只依赖 .NET 自带的库。 -->
+</Project>

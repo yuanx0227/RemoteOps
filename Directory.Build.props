@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- 固定为 .NET 8 对应的 C# 12，用 .NET 8 SDK 也能编译 -->
+    <LangVersion>12</LangVersion>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+</Project>
