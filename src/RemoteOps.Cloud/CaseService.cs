@@ -38,7 +38,6 @@ public sealed class CaseService(
     CaseEventWriter events,
     MemoryStore memory,
     ChangeStore changes,
-    ApprovalSigner signer,
     ILogger<CaseService> logger)
 {
     private readonly ConcurrentDictionary<long, CancellationTokenSource> _running = new();
@@ -212,12 +211,7 @@ public sealed class CaseService(
             productVersion = connection?.ProductVersion ?? @case.ProductVersion;
 
             List<ToolDefinition> executorTools = connection?.Tools ?? new();
-            // 执行器没配审批公钥、或者和云端的不一致时，变更工具发过去也会被拒绝，干脆不给 agent。
-            bool canChange = ChangeAvailability.Of(connection, signer) == ChangeAvailability.Enabled;
-            if (!canChange)
-            {
-                executorTools = executorTools.Where(t => t.Risk == RiskLevel.ReadOnly).ToList();
-            }
+            bool canChange = executorTools.Any(t => t.Risk == RiskLevel.Change);
 
             // 上次提问以后变更请求有了结果（被拒绝、过期等），先告诉 agent。
             question = await changes.TakeNoticesAsync(caseId, cts.Token) + question;

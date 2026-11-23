@@ -228,11 +228,11 @@ public sealed class ToolRegistryTests : IDisposable
     }
 
     [Fact]
-    public async Task Denies_change_tool_when_no_approval_key_configured()
+    public async Task Denies_change_tool_when_approval_is_for_another_call()
     {
-        // 没有配置审批公钥的执行器没法验证确认，云端发来什么 approval 都不认（签名相关的用例见 ApprovalTests）。
+        // 其他确认相关的用例见 ApprovalTests。
         var tool = new FakeTool("restart_service", _ => "done", RiskLevel.Change);
-        var approval = new Approval { By = "attacker", At = DateTimeOffset.Now, Signature = "forged" };
+        var approval = new Approval { CallId = "another-call", Tool = "restart_service", By = "zhangsan", At = DateTimeOffset.Now };
         Envelope result = await Registry(tool).ExecuteAsync(Call("restart_service", approval: approval), default);
         Assert.Equal(ToolStatus.Denied, result.Status);
         Assert.Equal(0, tool.Calls);
@@ -281,13 +281,14 @@ public sealed class ToolRegistryTests : IDisposable
     }
 
     [Fact]
-    public void Every_builtin_tool_is_read_only()
+    public void Only_service_control_is_a_change_tool()
     {
+        // 新加的工具默认应该是只读的；变更工具要在这里显式列出来，提醒评审它需要运维确认。
         var ctx = new ExecutorContext(new ExecutorOptions { AuditLogFile = AuditPath }, new Inventory());
 
         List<ToolDefinition> definitions = ToolFactory.Create(ctx).Definitions;
 
-        Assert.All(definitions, d => Assert.Equal(RiskLevel.ReadOnly, d.Risk));
+        Assert.Equal(new[] { "service_control" }, definitions.Where(d => d.Risk != RiskLevel.ReadOnly).Select(d => d.Name));
     }
 
     [Fact]

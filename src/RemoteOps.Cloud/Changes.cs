@@ -27,35 +27,6 @@ public sealed class CaseEventWriter(IDbContextFactory<AppDb> dbFactory, CaseEven
     }
 }
 
-/// <summary>站点现在能不能做变更。</summary>
-public static class ChangeAvailability
-{
-    public const string Enabled = "enabled";
-
-    /// <summary>执行器不在线。</summary>
-    public const string Offline = "offline";
-
-    /// <summary>执行器没有配置审批公钥或可重启的服务。</summary>
-    public const string Off = "off";
-
-    /// <summary>执行器配置的公钥和云端的不一致，发过去也会被拒绝。</summary>
-    public const string Mismatch = "mismatch";
-
-    public static string Of(ExecutorConnection? connection, ApprovalSigner signer) =>
-        connection is null ? Offline
-        : connection.ApprovalKeyFingerprint is null || !connection.Tools.Any(t => t.Risk == RiskLevel.Change) ? Off
-        : connection.ApprovalKeyFingerprint == signer.Fingerprint ? Enabled
-        : Mismatch;
-
-    public static string Explain(string state) => state switch
-    {
-        Offline => "站点执行器不在线。",
-        Off => "这个站点的执行器没有启用变更（executor.json 里没有配置 changes）。",
-        Mismatch => "执行器配置的审批公钥和云端不一致，请把「站点管理」里的审批公钥更新到执行器的 executor.json。",
-        _ => "",
-    };
-}
-
 /// <summary>变更请求的记录：agent 提出、运维拒绝、过期，以及把这些结果在下一轮告诉 agent（docs/adr/0010）。</summary>
 public sealed class ChangeStore(IDbContextFactory<AppDb> dbFactory, CaseEventWriter events, CloudOptions options)
 {
@@ -199,14 +170,29 @@ public sealed class ChangeStore(IDbContextFactory<AppDb> dbFactory, CaseEventWri
         };
     }
 
-    /// <summary>一句话描述变更，例如「restart_service collector」。理由不算在内。</summary>
+    private static readonly Dictionary<string, string> ServiceActions = new()
+    {
+        ["start"] = "启动",
+        ["stop"] = "停止",
+        ["restart"] = "重启",
+    };
+
+    /// <summary>一句话描述变更，例如「重启服务 collector」。理由不算在内。</summary>
     public static string Describe(ChangeRequest c)
     {
         JsonObject args = JsonNode.Parse(c.Args) as JsonObject ?? new JsonObject();
+        if (c.Tool == "service_control" && Str(args, "action") is { } action && Str(args, "name") is { } name)
+        {
+            return $"{ServiceActions.GetValueOrDefault(action, action)}服务 {name}";
+        }
+
         args.Remove("reason");
-        string values = string.Join(" ", args.Select(kv => kv.Value is JsonValue v && v.TryGetValue(out string? s) ? s : kv.Value?.ToJsonString()));
+        string values = string.Join(" ", args.Select(kv => Str(args, kv.Key) ?? kv.Value?.ToJsonString()));
         return $"{c.Tool} {values}".Trim();
     }
+
+    private static string? Str(JsonObject args, string name) =>
+        args[name] is JsonValue v && v.TryGetValue(out string? s) ? s : null;
 
     /// <summary>把请求的当前状态记成一条 case 事件，Web 端据此刷新确认卡片。</summary>
     public async Task EmitLatestAsync(long id)
@@ -248,11 +234,10 @@ public sealed class ChangeStore(IDbContextFactory<AppDb> dbFactory, CaseEventWri
     }
 }
 
-/// <summary>运维确认变更后：签名、下发、记录结果，再开一轮让 agent 验证（docs/adr/0010）。</summary>
+/// <summary>运维确认变更后：下发、记录结果，再开一轮让 agent 验证（docs/adr/0010）。</summary>
 public sealed class ChangeService(
     IDbContextFactory<AppDb> dbFactory,
     ExecutorHub hub,
-    ApprovalSigner signer,
     CloudOptions options,
     ChangeStore store,
     CaseService cases,
@@ -263,7 +248,7 @@ public sealed class ChangeService(
     /// <summary>这个 case 是否有变更正在执行。执行期间不能追问，免得 agent 在结果出来之前又做别的判断。</summary>
     public bool IsExecuting(long caseId) => _executing.ContainsKey(caseId);
 
-    /// <summary>确认并开始执行。返回 null 表示已开始执行，否则返回不能执行的原因。调用方负责检查站点权限和审批权限。</summary>
+    /// <summary>确认并开始执行。返回 null 表示已开始执行，否则返回不能执行的原因。调用方负责检查站点权限。</summary>
     public async Task<string?> ApproveAsync(long caseId, long id, User approver)
     {
         if (cases.IsRunning(caseId))
@@ -297,15 +282,14 @@ public sealed class ChangeService(
         }
 
         ExecutorConnection? connection = hub.Get(site.SiteId);
-        string state = ChangeAvailability.Of(connection, signer);
-        if (state != ChangeAvailability.Enabled)
+        if (connection is null)
         {
-            return ChangeAvailability.Explain(state);
+            return "站点执行器不在线，暂时不能执行。";
         }
 
-        if (!connection!.Tools.Any(t => t.Name == request.Tool && t.Risk == RiskLevel.Change))
+        if (!connection.Tools.Any(t => t.Name == request.Tool && t.Risk == RiskLevel.Change))
         {
-            return $"执行器现在不提供 {request.Tool}（现场的本地策略可能改过），不能执行。";
+            return "这个站点的执行器不允许变更（executor.json 里 allowChanges 是 false），不能执行。";
         }
 
         if (!_executing.TryAdd(caseId, 0))
@@ -349,7 +333,7 @@ public sealed class ChangeService(
         try
         {
             var args = (JsonObject)JsonNode.Parse(request.Args)!;
-            Approval approval = signer.Sign(site.SiteId, callId, request.CaseId, request.Tool, args, approver.Username, DateTimeOffset.UtcNow);
+            var approval = new Approval { CallId = callId, Tool = request.Tool, CaseId = request.CaseId, By = approver.Username, At = DateTimeOffset.UtcNow };
             Envelope result = await hub.CallToolAsync(
                 site.SiteId, callId, request.Tool, args, approval, TimeSpan.FromSeconds(options.ChangeToolTimeoutSeconds), CancellationToken.None);
             status = result.Status switch

@@ -140,22 +140,16 @@ public sealed class ToolRegistry
     private readonly Redactor _redactor;
     private readonly int _maxOutputChars;
     private readonly AuditLog _audit;
-    private readonly ApprovalVerifier? _approvals;
 
-    /// <param name="approvals">验证运维确认的签名；为 null 时拒绝一切变更。</param>
-    public ToolRegistry(IEnumerable<ITool> tools, Redactor redactor, int maxOutputChars, AuditLog audit, ApprovalVerifier? approvals = null)
+    public ToolRegistry(IEnumerable<ITool> tools, Redactor redactor, int maxOutputChars, AuditLog audit)
     {
         _tools = tools.ToDictionary(t => t.Definition.Name, StringComparer.Ordinal);
         _redactor = redactor;
         _maxOutputChars = maxOutputChars;
         _audit = audit;
-        _approvals = approvals;
     }
 
     public List<ToolDefinition> Definitions => _tools.Values.Select(t => t.Definition).ToList();
-
-    /// <summary>审批公钥的指纹，连接云端时上报；没有配置公钥时为 null。</summary>
-    public string? ApprovalKeyFingerprint => _approvals?.Fingerprint;
 
     public async Task<Envelope> ExecuteAsync(Envelope call, CancellationToken ct)
     {
@@ -168,12 +162,9 @@ public sealed class ToolRegistry
             status = ToolStatus.Denied;
             output = $"未知工具：{call.Tool}";
         }
-        else if (tool.Definition.Risk != RiskLevel.ReadOnly
-                 && (_approvals is null
-                     ? "本执行器没有配置审批公钥（executor.json 的 changes.approvalPublicKey），不接受任何变更。"
-                     : _approvals.Check(call, DateTimeOffset.UtcNow)) is { } rejected)
+        else if (tool.Definition.Risk != RiskLevel.ReadOnly && ApprovalCheck.Check(call) is { } rejected)
         {
-            // 变更必须带云端签名的运维确认，并且和这次调用完全一致（docs/adr/0010）。前置条件由工具自己检查。
+            // 变更必须带运维的确认（docs/adr/0010）：agent 自己调用时没有确认，一律拒绝。
             status = ToolStatus.Denied;
             output = rejected;
         }
@@ -261,25 +252,16 @@ public static class ToolFactory
             new DbTemplateTool(ctx),
         };
 
-        // 变更工具只在配置了审批公钥和可重启的服务时才声明；没声明的工具 agent 看不到，云端发来也是「未知工具」。
-        ChangeOptions changes = ctx.Options.Changes;
-        ApprovalVerifier? approvals = string.IsNullOrWhiteSpace(changes.ApprovalPublicKey)
-            ? null
-            : new ApprovalVerifier(changes.ApprovalPublicKey, ctx.Options.SiteId);
-        if (changes.Enabled)
+        // 变更工具默认提供（运维确认后才执行）；现场不允许任何变更时用 allowChanges: false 关掉，agent 就看不到它。
+        if (ctx.Options.AllowChanges)
         {
-            tools.Add(new RestartServiceTool(ctx));
-        }
-        else if (changes.RestartableServices.Count > 0)
-        {
-            Log.Warn("配置了 changes.restartableServices，但没有配置 changes.approvalPublicKey，变更功能不启用");
+            tools.Add(new ServiceControlTool(ctx));
         }
 
         return new ToolRegistry(
             tools,
             new Redactor(ctx.Options.ExtraRedactions),
             ctx.Options.MaxOutputChars,
-            new AuditLog(ctx.Options.Resolve(ctx.Options.AuditLogFile)),
-            approvals);
+            new AuditLog(ctx.Options.Resolve(ctx.Options.AuditLogFile)));
     }
 }

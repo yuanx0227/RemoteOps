@@ -1,51 +1,24 @@
-using System.Security.Cryptography;
-using System.Text.Json.Nodes;
-using Microsoft.Extensions.Logging.Abstractions;
 using RemoteOps.Cloud;
 using RemoteOps.Cloud.Data;
-using RemoteOps.Protocol;
 
 namespace RemoteOps.Cloud.Tests;
 
-public sealed class ChangeTests : IDisposable
+public class ChangeTests
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "remoteops-cloud-tests-" + Guid.NewGuid().ToString("N"));
-
-    public void Dispose()
+    [Theory]
+    [InlineData("""{"reason": "日志里 OOM", "name": "collector", "action": "restart"}""", "重启服务 collector")]
+    [InlineData("""{"name": "MSSQLSERVER", "action": "start", "reason": "服务停止"}""", "启动服务 MSSQLSERVER")]
+    [InlineData("""{"name": "nginx", "action": "stop"}""", "停止服务 nginx")]
+    public void Describe_service_control_in_words(string args, string expected)
     {
-        try
-        {
-            Directory.Delete(_dir, true);
-        }
-        catch
-        {
-            // 清理失败不影响结果。
-        }
+        Assert.Equal(expected, ChangeStore.Describe(new ChangeRequest { Tool = "service_control", Args = args }));
     }
 
     [Fact]
-    public void Signer_creates_key_once_and_signatures_verify_with_exported_public_key()
+    public void Describe_other_tools_omits_reason()
     {
-        string path = Path.Combine(_dir, "keys", "approval.pem");
-        using ApprovalSigner first = ApprovalSigner.LoadOrCreate(path, NullLogger.Instance);
-        using ApprovalSigner again = ApprovalSigner.LoadOrCreate(path, NullLogger.Instance);
-        Assert.Equal(first.Fingerprint, again.Fingerprint); // 重启后还是同一把钥匙，执行器不用改配置
-
-        var args = new JsonObject { ["name"] = "collector", ["reason"] = "服务退出" };
-        Approval approval = first.Sign("site-a", "c1", 3, "restart_service", args, "zhangsan", DateTimeOffset.UtcNow);
-        using ECDsa publicKey = ApprovalCrypto.ImportPublicKey(first.PublicKey);
-        Assert.True(ApprovalCrypto.Verify(approval, publicKey));
-        Assert.Equal(ApprovalSigner.Validity, approval.ExpiresAt - approval.At);
-
-        approval.By = "lisi";
-        Assert.False(ApprovalCrypto.Verify(approval, publicKey));
-    }
-
-    [Fact]
-    public void Describe_omits_reason()
-    {
-        var c = new ChangeRequest { Tool = "restart_service", Args = """{"reason": "日志里 OOM", "name": "collector"}""" };
-        Assert.Equal("restart_service collector", ChangeStore.Describe(c));
+        var c = new ChangeRequest { Tool = "clean_dir", Args = """{"reason": "磁盘满", "path": "/tmp/x"}""" };
+        Assert.Equal("clean_dir /tmp/x", ChangeStore.Describe(c));
     }
 
     [Theory]
@@ -59,30 +32,14 @@ public sealed class ChangeTests : IDisposable
         var c = new ChangeRequest
         {
             Id = 5,
-            Tool = "restart_service",
-            Args = """{"name": "collector"}""",
+            Tool = "service_control",
+            Args = """{"name": "collector", "action": "restart"}""",
             Status = status,
             Output = "ok",
             DecidedBy = new User { DisplayName = "张三" },
         };
         string notice = ChangeStore.Notice(c);
-        Assert.Contains("#5", notice);
+        Assert.Contains("重启服务 collector", notice);
         Assert.Contains(expected, notice);
-    }
-
-    [Fact]
-    public void Availability_requires_matching_key_and_change_tools()
-    {
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        using var signer = new ApprovalSigner(key);
-        var restart = new ToolDefinition { Name = "restart_service", Risk = RiskLevel.Change };
-
-        ExecutorConnection Conn(string? fp, params ToolDefinition[] tools) => new("site-a", null!, tools.ToList(), "", "", null, fp);
-
-        Assert.Equal(ChangeAvailability.Offline, ChangeAvailability.Of(null, signer));
-        Assert.Equal(ChangeAvailability.Off, ChangeAvailability.Of(Conn(null, restart), signer));
-        Assert.Equal(ChangeAvailability.Off, ChangeAvailability.Of(Conn(signer.Fingerprint), signer));
-        Assert.Equal(ChangeAvailability.Mismatch, ChangeAvailability.Of(Conn("0000000000000000", restart), signer));
-        Assert.Equal(ChangeAvailability.Enabled, ChangeAvailability.Of(Conn(signer.Fingerprint, restart), signer));
     }
 }

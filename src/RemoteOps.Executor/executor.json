@@ -71,25 +71,8 @@
     // { "pattern": "客户名称[:：]\\S+", "replacement": "客户名称:***" }
   ],
 
-  // 变更操作（见 docs/adr/0010）：agent 提出、运维在 Web 端确认后，执行器验证云端签名再执行。
-  // 不配置 approvalPublicKey 或 restartableServices 时，执行器拒绝一切变更。
-  "changes": {
-    // 云端的审批公钥：Web 端「站点管理」→「审批公钥」里复制
-    "approvalPublicKey": "",
-    // 允许重启的服务。只放重启后能自动恢复、不影响安全的服务
-    "restartableServices": [
-      // {
-      //   "name": "collector",
-      //   "description": "2号线采集服务，重启期间约 10 秒不采集",
-      //   // 前置条件（可选）：每条是一个 SELECT，查到任何一行就拒绝重启
-      //   "guards": [
-      //     { "description": "没有正在执行的采集批次", "database": "main",
-      //       "sql": "SELECT TOP 1 batch_no FROM collect_batch WHERE status = 'running'" }
-      //   ]
-      // }
-    ],
-    // 同一个服务每小时最多重启几次
-    "maxRestartsPerHour": 3,
-    "restartTimeoutSeconds": 120
-  }
+  // 是否允许变更（启动、停止、重启服务）。agent 只能提出，每次都要运维在 Web 端确认后才会执行（见 docs/adr/0010）。
+  // 不想让这台服务器上发生任何变更时设为 false
+  "allowChanges": true,
+  "changeTimeoutSeconds": 120
 }

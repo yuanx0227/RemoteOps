@@ -1,55 +1,54 @@
 <template>
-  <div class="change-card" :class="change.status">
-    <div class="head">
-      <el-icon class="head-icon"><Operation /></el-icon>
-      <span class="what">{{ title }}</span>
-      <el-tag size="small" :type="status.type" effect="light">{{ status.text }}</el-tag>
-      <span class="muted id">#{{ change.id }}</span>
+  <!-- 待确认：完整的确认框 -->
+  <div v-if="change.status === 'pending'" class="approval">
+    <div class="ap-kicker">
+      <span class="ap-dot" />
+      <span>等待你确认</span>
+      <span class="ap-site">· {{ siteName }}</span>
     </div>
 
-    <div class="reason"><span class="muted">理由</span>{{ change.reason }}</div>
-
-    <template v-if="change.status === 'pending'">
-      <div class="actions">
-        <span class="muted hint">{{ pendingHint }}</span>
-        <el-button size="small" :disabled="busy" @click="reject">拒绝</el-button>
-        <el-tooltip :disabled="!approveBlocked" :content="approveBlocked" placement="top">
-          <span>
-            <el-button size="small" type="warning" :loading="busy === 'approve'" :disabled="!!approveBlocked || !!busy" @click="approve">
-              执行
-            </el-button>
-          </span>
-        </el-tooltip>
-      </div>
-    </template>
-
-    <div v-else-if="change.status === 'approved'" class="state-line">
-      <el-icon class="is-loading"><Loading /></el-icon>
-      <span>{{ change.decidedBy }} 已确认，现场正在执行……</span>
+    <div class="ap-action">
+      <span class="ap-verb">{{ action.verb }}</span>
+      <code v-if="action.target" class="ap-target">{{ action.target }}</code>
     </div>
 
-    <template v-else-if="hasResult">
-      <div class="state-line muted">
-        {{ change.decidedBy }} 确认执行 · {{ formatTime(change.finishedAt) }}
-      </div>
-      <details class="output" :open="change.status !== 'executed'">
-        <summary>现场返回</summary>
-        <pre>{{ change.output || '（无输出）' }}</pre>
-      </details>
-    </template>
+    <p class="ap-reason">{{ change.reason }}</p>
 
-    <div v-else-if="change.status === 'rejected'" class="state-line muted">
-      {{ change.decidedBy }} 拒绝了，没有执行 · {{ formatTime(change.decidedAt) }}
+    <div class="ap-foot">
+      <span class="ap-hint">{{ hint }}</span>
+      <button type="button" class="ap-btn ghost" :disabled="!!busy || !caseOpen" @click="act('reject')">拒绝</button>
+      <button type="button" class="ap-btn primary" :disabled="!!busy || !!blocked" @click="act('approve')">
+        <el-icon v-if="busy === 'approve'" class="is-loading"><Loading /></el-icon>
+        允许执行
+      </button>
     </div>
-    <div v-else-if="change.status === 'expired'" class="state-line muted">没有人确认，已作废，没有执行</div>
+  </div>
+
+  <!-- 已处理：收成一行，可以展开看理由和现场返回 -->
+  <div v-else class="approval-done" :class="change.status">
+    <button type="button" class="done-row" :aria-expanded="open" @click="open = !open">
+      <el-icon class="done-icon" :class="{ 'is-loading': change.status === 'approved' }"><component :is="state.icon" /></el-icon>
+      <span class="done-state">{{ state.text }}</span>
+      <span class="done-action">{{ action.verb }} <code v-if="action.target">{{ action.target }}</code></span>
+      <span class="done-meta">{{ meta }}</span>
+      <el-icon class="chevron" :class="{ open }"><ArrowRight /></el-icon>
+    </button>
+    <div v-if="open" class="done-detail">
+      <div class="detail-label">理由</div>
+      <p>{{ change.reason }}</p>
+      <template v-if="change.output">
+        <div class="detail-label">现场返回</div>
+        <pre>{{ change.output }}</pre>
+      </template>
+    </div>
   </div>
 </template>
 
 <script setup>
 import { computed, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { Loading, Operation } from '@element-plus/icons-vue'
-import { api, formatTime, session } from '../api'
+import { ElMessage } from 'element-plus'
+import { ArrowRight, CircleCheck, CircleClose, Clock, Loading, Remove, WarningFilled } from '@element-plus/icons-vue'
+import { api } from '../api'
 
 const props = defineProps({
   change: { type: Object, required: true },
@@ -60,62 +59,50 @@ const props = defineProps({
 })
 
 const busy = ref('')
+const open = ref(false)
 
-const toolNames = { restart_service: '重启服务' }
-const statusMap = {
-  pending: { text: '待确认', type: 'warning' },
-  approved: { text: '执行中', type: 'primary' },
-  executed: { text: '已执行', type: 'success' },
-  failed: { text: '执行失败', type: 'danger' },
-  denied: { text: '现场拒绝', type: 'danger' },
-  rejected: { text: '已拒绝', type: 'info' },
-  expired: { text: '已过期', type: 'info' },
+const serviceVerbs = { start: '启动服务', stop: '停止服务', restart: '重启服务' }
+const states = {
+  approved: { text: '正在执行', icon: Loading },
+  executed: { text: '已执行', icon: CircleCheck },
+  failed: { text: '执行失败', icon: WarningFilled },
+  denied: { text: '现场拒绝', icon: WarningFilled },
+  rejected: { text: '已拒绝', icon: CircleClose },
+  expired: { text: '已过期', icon: Clock },
 }
 
-const title = computed(() => {
-  const name = toolNames[props.change.tool]
-  if (!name) return props.change.summary
-  const target = props.change.summary.slice(props.change.tool.length).trim()
-  return `${name} ${target}`.trim()
-})
-const status = computed(() => statusMap[props.change.status] || { text: props.change.status, type: 'info' })
-const hasResult = computed(() => ['executed', 'failed', 'denied'].includes(props.change.status))
-const canApprove = computed(() => !!session.user?.canApproveChanges)
-
-const pendingHint = computed(() => {
-  const until = new Date(props.change.expiresAt)
-  const time = until.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
-  return canApprove.value ? `需要你确认，${time} 前有效` : `需要有批准权限的运维确认，${time} 前有效`
+/** 「重启服务」+「MSSQLSERVER」：动作和对象分开显示，对象用等宽字体。 */
+const action = computed(() => {
+  const { tool, args, summary } = props.change
+  if (tool === 'service_control' && args?.name) return { verb: serviceVerbs[args.action] || args.action, target: args.name }
+  return { verb: summary, target: '' }
 })
 
-const approveBlocked = computed(() => {
+const state = computed(() => states[props.change.status] || { text: props.change.status, icon: Remove })
+
+const blocked = computed(() => {
   if (!props.caseOpen) return 'case 已结案'
-  if (!canApprove.value) return '你没有批准变更的权限'
-  if (props.running) return 'agent 正在排查，等它答完再确认'
+  if (props.running) return 'agent 回答完后可以确认'
   return ''
 })
 
-async function approve() {
-  try {
-    await ElMessageBox.confirm(
-      `将在 ${props.siteName || '现场'} 执行：${title.value}。执行前现场还会检查前置条件。确认执行吗？`,
-      '确认变更',
-      { type: 'warning', confirmButtonText: '执行', cancelButtonText: '取消' },
-    )
-  } catch {
-    return
-  }
-  await act('approve')
-}
+const hint = computed(() => {
+  if (blocked.value) return blocked.value
+  const until = new Date(props.change.expiresAt).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+  return `确认后在现场执行，${until} 前有效`
+})
 
-async function reject() {
-  await act('reject')
-}
+const meta = computed(() => {
+  const c = props.change
+  const time = c.finishedAt || c.decidedAt
+  const hm = time ? new Date(time).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' }) : ''
+  return [c.decidedBy, hm].filter(Boolean).join(' · ')
+})
 
-async function act(action) {
-  busy.value = action
+async function act(kind) {
+  busy.value = kind
   try {
-    await api.post(`/api/cases/${props.caseId}/changes/${props.change.id}/${action}`)
+    await api.post(`/api/cases/${props.caseId}/changes/${props.change.id}/${kind}`)
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
@@ -125,92 +112,224 @@ async function act(action) {
 </script>
 
 <style scoped>
-.change-card {
-  margin: 12px 0;
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--el-color-warning);
-  border-radius: 10px;
-  padding: 10px 14px;
+/* ---------- 待确认 ---------- */
+.approval {
+  margin: 14px 0 4px;
+  padding: 14px 16px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
   background: var(--surface-muted);
-  font-size: 14px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.04);
 }
-.change-card.executed {
-  border-left-color: var(--el-color-success);
-}
-.change-card.failed,
-.change-card.denied {
-  border-left-color: var(--el-color-danger);
-}
-.change-card.rejected,
-.change-card.expired {
-  border-left-color: var(--border-strong);
-}
-.change-card.approved {
-  border-left-color: var(--el-color-primary);
-}
-.head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.head-icon {
-  color: var(--text-secondary);
-}
-.what {
-  font-weight: 600;
-  word-break: break-all;
-}
-.id {
-  margin-left: auto;
-  font-size: 12px;
-}
-.reason {
-  margin-top: 6px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.reason .muted {
-  margin-right: 8px;
-}
-.actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 10px;
-  flex-wrap: wrap;
-}
-.hint {
-  margin-right: auto;
-  font-size: 12px;
-}
-.state-line {
+.ap-kicker {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 8px;
-  font-size: 13px;
-}
-.output {
-  margin-top: 6px;
-  font-size: 13px;
-}
-.output summary {
-  cursor: pointer;
+  font-size: 12px;
   color: var(--text-secondary);
 }
-.output pre {
-  margin: 6px 0 0;
+.ap-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--el-color-warning);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--el-color-warning) 22%, transparent);
+}
+.ap-site {
+  color: var(--text-muted);
+}
+.ap-action {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.ap-verb {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+.ap-target {
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--code-inline-bg);
+  color: var(--text);
+  word-break: break-all;
+}
+.ap-reason {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ap-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+.ap-hint {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.ap-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, opacity 0.15s;
+  white-space: nowrap;
+}
+.ap-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ap-btn.ghost {
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text);
+}
+.ap-btn.ghost:not(:disabled):hover {
+  background: var(--hover);
+}
+.ap-btn.primary {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.ap-btn.primary:not(:disabled):hover {
+  opacity: 0.85;
+}
+
+/* ---------- 已处理 ---------- */
+.approval-done {
+  margin: 12px 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.done-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.done-row:hover {
+  background: var(--hover);
+}
+.done-icon {
+  flex-shrink: 0;
+  font-size: 16px;
+  color: var(--text-muted);
+}
+.executed .done-icon {
+  color: var(--online);
+}
+.failed .done-icon,
+.denied .done-icon {
+  color: var(--el-color-danger);
+}
+.approved .done-icon {
+  color: var(--text-secondary);
+}
+.done-state {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+.failed .done-state,
+.denied .done-state {
+  color: var(--el-color-danger);
+}
+.done-action {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.done-action code {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.done-meta {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 0.15s;
+}
+.chevron.open {
+  transform: rotate(90deg);
+}
+.done-detail {
+  padding: 2px 14px 12px 36px;
+  font-size: 13px;
+}
+.detail-label {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.done-detail p {
+  margin: 2px 0 0;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+.done-detail pre {
+  margin: 4px 0 0;
   padding: 8px 10px;
   max-height: 260px;
   overflow: auto;
-  border-radius: 6px;
-  background: var(--surface);
-  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-all;
-  font-size: 12px;
+}
+
+@media (max-width: 768px) {
+  .ap-foot {
+    flex-wrap: wrap;
+  }
+  .ap-hint {
+    flex-basis: 100%;
+  }
+  .ap-btn {
+    flex: 1;
+    justify-content: center;
+  }
+  .done-meta {
+    display: none;
+  }
+  .done-detail {
+    padding-left: 14px;
+  }
 }
 </style>

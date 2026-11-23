@@ -5,18 +5,15 @@
       <span class="spacer" />
       <el-button type="primary" @click="openEdit(null)">新建账号</el-button>
     </div>
-    <p class="muted intro">管理员可以访问所有站点；其他运维只能访问分配给自己的站点。agent 提出的变更（例如重启服务），只有管理员和「可批准变更」的运维能确认执行。</p>
+    <p class="muted intro">管理员可以访问所有站点；其他运维只能访问分配给自己的站点。</p>
 
     <el-table :data="users" v-loading="loading">
       <el-table-column prop="username" label="用户名" width="140" />
       <el-table-column prop="displayName" label="姓名" width="120" />
-      <el-table-column label="角色" width="150">
+      <el-table-column label="角色" width="90">
         <template #default="{ row }">
           <el-tag v-if="row.isAdmin" size="small">管理员</el-tag>
-          <template v-else>
-            <span class="muted">运维</span>
-            <el-tag v-if="row.canApproveChanges" size="small" type="warning" effect="plain" class="role-tag">可批准变更</el-tag>
-          </template>
+          <span v-else class="muted">运维</span>
         </template>
       </el-table-column>
       <el-table-column label="状态" width="80">
@@ -47,10 +44,6 @@
           <el-input v-model="form.password" type="password" show-password :placeholder="edit.id ? '留空表示不修改' : '至少 8 位'" />
         </el-form-item>
         <el-form-item label="管理员"><el-switch v-model="form.isAdmin" /></el-form-item>
-        <el-form-item v-if="!form.isAdmin" label="可批准变更">
-          <el-switch v-model="form.canApproveChanges" />
-          <span class="muted switch-hint">能确认执行 agent 提出的变更（限可访问的站点）</span>
-        </el-form-item>
         <el-form-item v-if="edit.id" label="禁用"><el-switch v-model="form.disabled" /></el-form-item>
         <el-form-item v-if="!form.isAdmin" label="站点">
           <el-select v-model="form.siteIds" multiple filterable placeholder="选择可以访问的站点" style="width: 100%">
@@ -98,7 +91,6 @@ function openEdit(row) {
     displayName: row?.displayName || '',
     password: '',
     isAdmin: row?.isAdmin || false,
-    canApproveChanges: row?.canApproveChanges || false,
     disabled: row?.disabled || false,
     siteIds: [...(row?.siteIds || [])],
   })
@@ -129,12 +121,5 @@ onMounted(load)
 }
 .site-tag {
   margin-right: 4px;
-}
-.role-tag {
-  margin-left: 6px;
-}
-.switch-hint {
-  margin-left: 10px;
-  font-size: 12px;
 }
 </style>

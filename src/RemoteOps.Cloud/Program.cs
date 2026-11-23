@@ -42,8 +42,6 @@ builder.Services.AddSingleton(sp => new CodeSnapshotService(options, contentRoot
 builder.Services.AddSingleton<CaseEventBus>();
 builder.Services.AddSingleton<CaseEventWriter>();
 builder.Services.AddSingleton<MemoryStore>();
-builder.Services.AddSingleton(sp => ApprovalSigner.LoadOrCreate(
-    Path.Combine(contentRoot, options.ApprovalKeyFile), sp.GetRequiredService<ILogger<ApprovalSigner>>()));
 builder.Services.AddSingleton<ChangeStore>();
 builder.Services.AddSingleton<CaseService>();
 builder.Services.AddSingleton<ChangeService>();
@@ -76,7 +74,6 @@ builder.Services.AddAuthorizationBuilder().AddPolicy("admin", p => p.RequireRole
 var app = builder.Build();
 
 await Bootstrap.RunAsync(app.Services, options);
-ApprovalSigner signer = app.Services.GetRequiredService<ApprovalSigner>(); // 启动时就加载或生成审批密钥，有问题尽早报出来
 
 if (resetAdminPassword)
 {
@@ -131,7 +128,6 @@ if (!File.Exists(Path.Combine(contentRoot, "wwwroot", "index.html")))
 
 string listenUrl = builder.Configuration["Urls"] ?? "http://localhost:5000";
 Console.WriteLine($"RemoteOps 云端启动：模型 {options.Llm.Model}（{options.Llm.BaseUrl}）");
-Console.WriteLine($"审批公钥指纹：{signer.Fingerprint}（公钥在 Web 端「站点管理」里复制到执行器的 changes.approvalPublicKey）");
 Console.WriteLine($"Web 端：{listenUrl.Replace("0.0.0.0", "localhost")}    执行器接入地址：{listenUrl}/ws/executor（执行器配置里要写实际 IP 或域名）");
 
 await app.RunAsync();

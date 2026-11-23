@@ -27,28 +27,17 @@ public sealed class ToolDefinition
     public RiskLevel Risk { get; set; } = RiskLevel.ReadOnly;
 }
 
-/// <summary>
-/// 运维人员对一次变更的确认，由云端签名（见 <see cref="ApprovalCrypto"/> 和 docs/adr/0010）。
-/// 签名覆盖除 Signature 以外的所有字段；执行器验签后还要核对站点、调用 ID、工具和参数与这次调用一致。
-/// </summary>
+/// <summary>运维对一次变更的确认（docs/adr/0010）。云端只在运维点了「执行」之后才附上；执行器要求它和这次调用对得上。</summary>
 public sealed class Approval
 {
-    public string SiteId { get; set; } = "";
     public string CallId { get; set; } = "";
-    public long CaseId { get; set; }
     public string Tool { get; set; } = "";
+    public long CaseId { get; set; }
 
-    /// <summary>批准的参数（JSON 文本）。执行器要求它和调用里的 args 完全一致。</summary>
-    public string Args { get; set; } = "{}";
-
-    /// <summary>批准人的用户名。</summary>
+    /// <summary>确认人的用户名，执行器写进本地审计。</summary>
     public string By { get; set; } = "";
 
     public DateTimeOffset At { get; set; }
-    public DateTimeOffset ExpiresAt { get; set; }
-
-    /// <summary>ECDSA P-256 / SHA-256 签名（IEEE P1363 格式），Base64。</summary>
-    public string? Signature { get; set; }
 }
 
 /// <summary>云端与执行器之间传递的所有消息都用这一个信封，按 Type 区分。</summary>
@@ -65,9 +54,6 @@ public sealed class Envelope
 
     /// <summary>现场产品的版本号（现场版本），云端据此找到对应版本的源码。</summary>
     public string? ProductVersion { get; set; }
-
-    /// <summary>执行器配置的审批公钥指纹；没有配置时为 null（不接受任何变更）。云端据此判断两边的密钥是否一致。</summary>
-    public string? ApprovalKeyFingerprint { get; set; }
 
     // tool_call（云端 → 执行器）
     public string? CallId { get; set; }

@@ -11,9 +11,6 @@ public sealed class User
     public string PasswordHash { get; set; } = "";
     public bool IsAdmin { get; set; }
 
-    /// <summary>能否批准 agent 提出的变更（管理员总是可以）。还要有该站点的权限。</summary>
-    public bool CanApproveChanges { get; set; }
-
     public bool Disabled { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public List<UserSite> Sites { get; set; } = new();

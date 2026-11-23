@@ -71,7 +71,6 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
             Os = RuntimeInformation.OSDescription,
             Tools = registry.Definitions,
             ProductVersion = ProductVersionReader.Read(options),
-            ApprovalKeyFingerprint = registry.ApprovalKeyFingerprint,
         }, ct);
 
         Envelope? ack = await channel.ReceiveAsync(ct);

@@ -71,7 +71,7 @@
             <template v-else>
               <div v-if="t.user?.data.changeId" class="auto-note">
                 <el-icon><Operation /></el-icon>
-                <span>变更 #{{ t.user.data.changeId }} 有了结果，agent 接着验证</span>
+                <span>已把执行结果交给 agent 验证</span>
               </div>
               <div v-else-if="t.user" class="msg user">
                 <div class="user-bubble">{{ t.user.data.text }}</div>
