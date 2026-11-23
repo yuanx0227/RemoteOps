@@ -2,30 +2,41 @@
   <div class="chat" v-loading="!kase">
     <template v-if="kase">
       <header class="chat-head">
-        <button class="menu-btn" type="button" @click="toggleSidebar?.()"><el-icon :size="18"><Menu /></el-icon></button>
-        <div class="head-main">
-          <div class="head-title">
-            <span class="title-text" :title="kase.title">{{ kase.title }}</span>
-            <el-tag v-if="running" size="small" type="primary" effect="light" round>排查中</el-tag>
-            <el-tag v-else-if="kase.status === 'open'" size="small" type="info" effect="light" round>进行中</el-tag>
-            <el-tag v-else size="small" :type="ratingType[kase.rating] || 'info'" effect="light" round>
-              已结案{{ kase.rating ? '：' + ratingText[kase.rating] : '' }}
-            </el-tag>
-          </div>
-          <div class="head-meta">
-            #{{ kase.id }} · {{ kase.site.name }}（{{ kase.site.siteId }}） · 发起人 {{ kase.user }}
-            · 现场版本 {{ kase.productVersion || '未上报' }} · 工具调用 {{ kase.toolCalls }} 次 · 用时 {{ formatSeconds(kase.agentSeconds) }}
-          </div>
-        </div>
-        <el-button v-if="kase.status === 'open'" size="small" :disabled="running" @click="openClose">
-          <el-icon><CircleCheck /></el-icon><span>结案</span>
-        </el-button>
+        <SidebarToggle />
+        <span class="title-text" :title="kase.title">{{ kase.title }}</span>
+        <span v-if="!shell.mobile" class="site-chip" :title="`${kase.site.name}（${kase.site.siteId}）`">
+          <span class="dot" :class="{ online: siteOnline }" />{{ kase.site.name }}
+        </span>
+        <span v-if="kase.status === 'closed'" class="closed-label">
+          已结案{{ kase.rating ? '：' + ratingText[kase.rating] : '' }}
+        </span>
+        <el-button v-else-if="!shell.mobile" text :disabled="running" @click="openClose">结案</el-button>
+        <el-dropdown trigger="click" placement="bottom-end" @command="onMenu">
+          <button class="icon-button" type="button" aria-label="更多" title="更多"><el-icon :size="16"><MoreFilled /></el-icon></button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <div class="case-info">
+                <div>#{{ kase.id }} · {{ kase.site.name }}（{{ kase.site.siteId }}）</div>
+                <div>发起人 {{ kase.user }} · 现场版本 {{ kase.productVersion || '未上报' }}</div>
+                <div>工具调用 {{ kase.toolCalls }} 次 · 用时 {{ formatSeconds(kase.agentSeconds) }}</div>
+              </div>
+              <el-dropdown-item v-if="kase.status === 'open'" command="close" divided :disabled="running">结案</el-dropdown-item>
+              <el-dropdown-item command="new" :divided="kase.status !== 'open'">新建排查</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </header>
 
       <div ref="scroller" class="scroller scroll-thin" @scroll="onScroll">
         <div class="thread">
           <template v-for="(t, i) in turns" :key="t.id">
-            <div v-if="t.closed" class="closed-card">
+            <div v-if="t.learned" class="memory-note">
+              <el-icon><Collection /></el-icon>
+              <span>根据真实根因记住了：{{ t.learned.data.content }}</span>
+              <router-link to="/memories" class="memory-link">管理记忆</router-link>
+            </div>
+
+            <div v-else-if="t.closed" class="closed-card">
               <div class="closed-head">
                 <el-icon><CircleCheck /></el-icon>
                 <span>{{ t.closed.data.note || '已结案' }}</span>
@@ -47,7 +58,6 @@
               </div>
 
               <div class="msg assistant">
-                <div class="avatar"><el-icon :size="16"><Cpu /></el-icon></div>
                 <div class="assistant-body">
                   <ToolSteps v-if="t.steps.length || isLive(i)" :steps="t.steps" :running="isLive(i)" :progress-text="progressText" />
 
@@ -57,6 +67,12 @@
                     <span>{{ t.error.data.text }}</span>
                   </div>
                   <div v-if="!t.answer && !t.error && !isLive(i)" class="muted">（本轮没有给出结论）</div>
+
+                  <div v-for="m in t.memories" :key="m.id" class="memory-note">
+                    <el-icon><Collection /></el-icon>
+                    <span>{{ m.data.output }}</span>
+                    <router-link to="/memories" class="memory-link">管理记忆</router-link>
+                  </div>
 
                   <div v-if="t.answer" class="msg-actions">
                     <el-tooltip content="复制回答（Markdown 原文）" placement="bottom">
@@ -74,17 +90,17 @@
       <footer class="chat-foot">
         <div class="foot-inner">
           <Composer v-if="kase.status === 'open'" ref="composer" v-model="text" :running="running" :sending="sending"
-            placeholder="追问或补充现象……新问题请新建排查" @send="send" @stop="cancel" />
+            placeholder="继续追问或补充现象" @send="send" @stop="cancel" />
           <div v-else class="closed-notice">
             <span>这个排查已结案，不能继续追问。</span>
             <el-button type="primary" link @click="router.push('/cases')">新建排查</el-button>
           </div>
-          <div class="disclaimer">agent 只做只读排查，结论需要运维确认；变更请按方案由运维执行。</div>
+          <div class="disclaimer">agent 只读排查，结论请运维确认后再处理</div>
         </div>
       </footer>
     </template>
 
-    <el-dialog v-model="closing.visible" title="结案" width="520px" align-center>
+    <el-dialog v-model="closing.visible" title="结案" :width="shell.mobile ? '92%' : '520px'" align-center>
       <el-form label-position="top" @submit.prevent>
         <el-form-item label="agent 的结论对不对？" required>
           <el-radio-group v-model="closing.rating">
@@ -112,20 +128,21 @@
 </template>
 
 <script setup>
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { CircleCheck, CopyDocument, Cpu, Menu, WarningFilled } from '@element-plus/icons-vue'
+import { CircleCheck, Collection, CopyDocument, MoreFilled, WarningFilled } from '@element-plus/icons-vue'
 import { api, formatSeconds, formatTime, ratingText, ratingType } from '../api'
 import { caseStore, loadCases } from '../caseStore'
 import { copyText } from '../markdown'
 import Composer from '../components/Composer.vue'
 import MarkdownView from '../components/MarkdownView.vue'
 import ToolSteps from '../components/ToolSteps.vue'
+import SidebarToggle from '../components/SidebarToggle.vue'
+import { shell } from '../shell'
 
 const props = defineProps({ id: String })
 const router = useRouter()
-const toggleSidebar = inject('toggleSidebar', null)
 const kase = ref(null)
 const events = ref([])
 const running = ref(false)
@@ -133,6 +150,8 @@ const text = ref('')
 const sending = ref(false)
 const failureReasons = ref([])
 const closing = reactive({ visible: false, rating: '', failureReason: '', rootCause: '', loading: false })
+// 执行器是否在线看站点列表（侧栏加载时会取，定时刷新）。
+const siteOnline = computed(() => !!caseStore.sites.find((s) => s.id === kase.value?.site.id)?.online)
 const needsReason = computed(() => closing.rating && closing.rating !== 'correct')
 const scroller = ref(null)
 const composer = ref(null)
@@ -145,17 +164,26 @@ const turns = computed(() => {
   let cur = null
   for (const e of events.value) {
     if (e.kind === 'progress' || e.kind === 'title') continue
+    if (e.kind === 'memory') {
+      // 结案后从真实根因提炼出的记忆，跟在结案记录后面显示。
+      out.push({ id: e.id, learned: e })
+      cur = null
+      continue
+    }
     if (e.kind === 'closed') {
       out.push({ id: e.id, closed: e })
       cur = null
       continue
     }
     if (e.kind === 'user' || !cur) {
-      cur = { id: e.id, user: e.kind === 'user' ? e : null, steps: [], answer: null, error: null }
+      cur = { id: e.id, user: e.kind === 'user' ? e : null, steps: [], memories: [], answer: null, error: null }
       out.push(cur)
       if (e.kind === 'user') continue
     }
-    if (e.kind === 'tool') cur.steps.push(e)
+    if (e.kind === 'tool') {
+      cur.steps.push(e)
+      if (e.data.name?.startsWith('memory_') && e.data.status === 'ok') cur.memories.push(e)
+    }
     else if (e.kind === 'answer') cur.answer = e
     else if (e.kind === 'error') cur.error = e
   }
@@ -254,6 +282,11 @@ async function copy(textToCopy) {
   ElMessage.success('已复制')
 }
 
+function onMenu(cmd) {
+  if (cmd === 'close') openClose()
+  else if (cmd === 'new') router.push('/cases')
+}
+
 function openClose() {
   Object.assign(closing, { visible: true, rating: '', failureReason: '', rootCause: '', loading: false })
 }
@@ -305,46 +338,55 @@ onBeforeUnmount(() => source?.close())
 .chat-head {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 20px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
-.menu-btn {
-  display: none;
-  border: none;
-  background: transparent;
-  padding: 4px;
-  cursor: pointer;
-  color: var(--text-secondary);
-}
-.head-main {
-  flex: 1;
-  min-width: 0;
-}
-.head-title {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  min-width: 0;
+  min-height: 52px;
+  padding: 8px 12px 8px 20px;
+  border-bottom: 1px solid var(--border);
 }
 .title-text {
-  font-size: 16px;
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.head-meta {
-  margin-top: 2px;
+.site-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 200px;
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.chat-head .el-button .el-icon + span {
-  margin-left: 4px;
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+.dot.online {
+  background: var(--online);
+}
+.closed-label {
+  font-size: 13px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.case-info {
+  padding: 6px 16px 8px;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--text-muted);
+  max-width: 320px;
 }
 .scroller {
   flex: 1;
@@ -367,7 +409,7 @@ onBeforeUnmount(() => source?.close())
   max-width: 80%;
   background: var(--user-bubble);
   padding: 10px 16px;
-  border-radius: 18px 18px 4px 18px;
+  border-radius: 18px;
   white-space: pre-wrap;
   word-break: break-word;
   line-height: 1.7;
@@ -375,19 +417,6 @@ onBeforeUnmount(() => source?.close())
 }
 .msg.assistant {
   display: flex;
-  gap: 12px;
-}
-.avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: var(--el-color-primary-light-9);
-  color: var(--el-color-primary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  margin-top: 2px;
 }
 .assistant-body {
   flex: 1;
@@ -407,6 +436,24 @@ onBeforeUnmount(() => source?.close())
 }
 .error-box .el-icon {
   margin-top: 3px;
+}
+.memory-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.memory-note > .el-icon {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.memory-link {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 .msg-actions {
   display: flex;
@@ -485,20 +532,18 @@ onBeforeUnmount(() => source?.close())
 }
 
 @media (max-width: 768px) {
-  .menu-btn {
-    display: inline-flex;
-  }
   .chat-head {
-    padding: 8px 12px;
+    min-height: 48px;
+    padding: 6px 8px;
+  }
+  .title-text {
+    text-align: center;
   }
   .thread {
     padding: 16px 16px 24px;
   }
   .chat-foot {
     padding: 0 12px 10px;
-  }
-  .avatar {
-    display: none;
   }
   .user-bubble {
     max-width: 90%;

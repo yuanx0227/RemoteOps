@@ -157,4 +157,14 @@ async function onClick(e) {
 .hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-name, .hljs-tag { color: #22863a; }
 .hljs-meta { color: #735c0f; }
 .hljs-deletion { color: #b31d28; }
+
+/* 深色（接近 GitHub Dark）。 */
+html.dark .hljs-comment, html.dark .hljs-quote { color: #8b949e; }
+html.dark .hljs-keyword, html.dark .hljs-selector-tag, html.dark .hljs-literal, html.dark .hljs-type { color: #ff7b72; }
+html.dark .hljs-string, html.dark .hljs-regexp, html.dark .hljs-addition { color: #a5d6ff; }
+html.dark .hljs-number, html.dark .hljs-built_in, html.dark .hljs-symbol { color: #79c0ff; }
+html.dark .hljs-title, html.dark .hljs-section, html.dark .hljs-function .hljs-title { color: #d2a8ff; }
+html.dark .hljs-attr, html.dark .hljs-attribute, html.dark .hljs-variable, html.dark .hljs-template-variable, html.dark .hljs-name, html.dark .hljs-tag { color: #7ee787; }
+html.dark .hljs-meta { color: #e3b341; }
+html.dark .hljs-deletion { color: #ffa198; }
 </style>

@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>RemoteOps 远程运维</title>
+    <script>
+      // 在页面渲染前先套上深色，避免刷新时先闪一下白色。和 src/theme.js 用同一个存储键。
+      try {
+        var t = localStorage.getItem('remoteops-theme')
+        if (t === 'dark' || (t !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.classList.add('dark')
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="app"></div>

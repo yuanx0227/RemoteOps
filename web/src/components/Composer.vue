@@ -4,13 +4,12 @@
       @keydown="onKeydown" @input="resize" @focus="focused = true" @blur="focused = false" />
     <div class="bar">
       <div class="left"><slot name="left" /></div>
-      <span class="hint">Enter 发送，Shift + Enter 换行</span>
       <el-tooltip v-if="running" content="停止排查" placement="top">
         <button class="action stop" type="button" @click="emit('stop')">
           <span class="stop-square" />
         </button>
       </el-tooltip>
-      <button v-else class="action send" type="button" :disabled="!canSend" @click="submit">
+      <button v-else class="action send" type="button" :disabled="!canSend" title="发送（Enter），Shift + Enter 换行" aria-label="发送" @click="submit">
         <el-icon :size="16"><Top /></el-icon>
       </button>
     </div>
@@ -67,13 +66,11 @@ defineExpose({ focus: () => input.value?.focus() })
   border: 1px solid var(--border-strong);
   border-radius: 16px;
   background: var(--surface);
-  padding: 12px 12px 8px 16px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
-  transition: border-color 0.15s, box-shadow 0.15s;
+  padding: 12px 10px 8px 16px;
+  transition: border-color 0.15s;
 }
 .composer.focused {
-  border-color: var(--el-color-primary-light-3);
-  box-shadow: 0 2px 16px rgba(64, 158, 255, 0.12);
+  border-color: var(--text-muted);
 }
 .input {
   display: block;
@@ -106,11 +103,6 @@ defineExpose({ focus: () => input.value?.focus() })
   gap: 8px;
   min-width: 0;
 }
-.hint {
-  font-size: 12px;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
 .action {
   width: 32px;
   height: 32px;
@@ -124,25 +116,23 @@ defineExpose({ focus: () => input.value?.focus() })
   transition: background 0.15s, opacity 0.15s;
 }
 .action.send {
-  background: var(--el-color-primary);
-  color: #fff;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 .action.send:disabled {
   background: var(--border-strong);
-  cursor: not-allowed;
+  color: var(--surface);
+  cursor: default;
 }
 .action.stop {
-  background: var(--text);
+  background: var(--accent);
 }
 .stop-square {
   width: 10px;
   height: 10px;
   border-radius: 2px;
-  background: #fff;
+  background: var(--on-accent);
 }
 @media (max-width: 640px) {
-  .hint {
-    display: none;
   }
-}
 </style>

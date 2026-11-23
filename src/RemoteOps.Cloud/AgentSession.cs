@@ -166,6 +166,10 @@ public sealed class AgentSession(
         {
             return (ToolStatus.Error, "[error] " + ex.Message);
         }
+        catch (CloudToolException ex)
+        {
+            return (ToolStatus.Error, "[error] " + ex.Message);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return (ToolStatus.Error, $"[error] {ex.GetType().Name}: {ex.Message}");

@@ -66,4 +66,7 @@ export const toolLabels = {
   code_list: '浏览源码目录',
   code_search: '搜索源码',
   code_read: '读取源码',
+  memory_save: '记住',
+  memory_update: '修改记忆',
+  memory_delete: '删除记忆',
 }

@@ -70,7 +70,7 @@ $env:DEEPSEEK_API_KEY="sk-xxxx"
 dotnet run --project src/RemoteOps.Cloud
 ```
 
-第一次启动会自动建表，并创建管理员 `admin`，**初始密码打印在控制台**（也可以在 `appsettings.json` 的 `InitialAdminPassword` 里预先指定）。打开 http://localhost:5080 登录后先改密码。
+第一次启动会自动建表，并创建管理员 `admin`，**初始密码打印在控制台**（也可以在 `appsettings.json` 的 `InitialAdminPassword` 里预先指定）。打开 http://localhost:5080 登录后先改密码。忘了管理员密码时，在服务器上运行 `dotnet run --project src/RemoteOps.Cloud -- --reset-admin-password`（发布版是 `RemoteOps.Cloud --reset-admin-password`），会重置 `admin` 的密码并打印出来，然后退出，不会启动服务。
 
 **4. 启动 Modbus 模拟器和执行器**
 
@@ -128,6 +128,10 @@ dotnet test
 - 云端只拉取一个版本的快照（git 浅克隆、svn export），缓存在 `codecache/`，7 天不用自动清理；分支快照每小时刷新。
 - 只读账号：Gitea 在 `appsettings.json` 的 `Code:GitUsername` 填用户名，访问令牌放在环境变量 `REMOTEOPS_GIT_TOKEN`；SVN 填 `Code:SvnUsername`，密码放在环境变量 `REMOTEOPS_SVN_PASSWORD`。凭据不会出现在命令行参数里。
 - 研发文档默认在仓库的 `docs/ops` 目录，可以按站点修改。
+
+## agent 的记忆（ADR-0009）
+
+排查时纠正 agent 或告诉它业务规则（单号编码、数据在哪张表、哪个库是历史库等），它会自己记下来，以后所有站点的排查都会带上，不用研发再补资料；只对某个站点成立的会记成站点记忆。答错或部分对结案时，还会从填写的真实根因里提炼一条规则。记下即生效，在 Web 端左侧的「记忆」里可以查看、修改、删除，每条都能看到来源 case 和教它的人。记忆里不能有密码、令牌；提示词里的记忆长度上限是 `appsettings.json` 的 `MaxMemoryChars`。
 
 ## 工具清单（全部只读）
 

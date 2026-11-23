@@ -3,7 +3,8 @@
     <button class="steps-head" type="button" @click="expanded = !expanded">
       <span v-if="running" class="spinner" />
       <el-icon v-else class="head-icon"><Finished /></el-icon>
-      <span class="head-text">{{ headText }}</span>
+      <span class="head-text">{{ headText }}<span v-if="toolNames" class="head-tools">：{{ toolNames }}</span></span>
+      <span v-if="!running && steps.length" class="head-time">{{ formatMs(totalMs) }}</span>
       <el-icon class="chevron"><ArrowRight /></el-icon>
     </button>
 
@@ -60,12 +61,19 @@ const open = reactive(new Set())
 
 const statusText = { error: '出错', denied: '被拒绝' }
 
+const totalMs = computed(() => props.steps.reduce((sum, s) => sum + (s.data.durationMs || 0), 0))
+
 const headText = computed(() => {
   const n = props.steps.length
-  if (props.running) return n ? `正在排查 · 已调用 ${n} 个工具` : '正在排查'
+  if (props.running) return n ? `正在排查 · 已查 ${n} 步` : '正在排查'
   const failed = props.steps.filter((s) => s.data.status !== 'ok').length
-  const total = props.steps.reduce((sum, s) => sum + (s.data.durationMs || 0), 0)
-  return `排查过程 · 调用 ${n} 个工具${failed ? `（${failed} 个失败）` : ''} · 工具耗时 ${formatMs(total)}`
+  return `查了 ${n} 步${failed ? `（${failed} 步失败）` : ''}`
+})
+
+// 收起时一行里列出用到的工具（去重），窄屏放不下会被省略号截断。
+const toolNames = computed(() => {
+  if (props.running || !props.steps.length) return ''
+  return [...new Set(props.steps.map((s) => toolLabels[s.data.name] || s.data.name))].join('、')
 })
 
 function toggle(id) {
@@ -98,19 +106,16 @@ function formatMs(ms) {
 
 <style scoped>
 .steps {
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface);
-  margin-bottom: 14px;
-  overflow: hidden;
+  margin-bottom: 10px;
 }
 .steps-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 10px 14px;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px 4px 0;
   border: none;
+  border-radius: 8px;
   background: transparent;
   font: inherit;
   font-size: 13px;
@@ -119,25 +124,37 @@ function formatMs(ms) {
   text-align: left;
 }
 .steps-head:hover {
-  background: var(--surface-muted);
+  color: var(--text);
 }
 .head-icon {
-  color: var(--el-color-success);
+  color: var(--text-muted);
 }
 .head-text {
-  flex: 1;
   min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.head-time {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.head-time::before {
+  content: '· ';
 }
 .chevron {
   transition: transform 0.15s;
   color: var(--text-muted);
+  flex-shrink: 0;
 }
 .expanded .chevron {
   transform: rotate(90deg);
 }
 .steps-body {
-  border-top: 1px solid var(--border);
+  margin-top: 6px;
   padding: 10px 14px 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
 }
 .step {
   display: flex;
@@ -165,7 +182,7 @@ function formatMs(ms) {
   background: var(--el-color-warning);
 }
 .node.pending {
-  background: var(--el-color-primary);
+  background: var(--text-muted);
   animation: blink 1s ease-in-out infinite;
 }
 .line {
@@ -272,8 +289,8 @@ function formatMs(ms) {
 .spinner {
   width: 13px;
   height: 13px;
-  border: 2px solid var(--el-color-primary-light-7);
-  border-top-color: var(--el-color-primary);
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--text);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
@@ -285,6 +302,7 @@ function formatMs(ms) {
   50% { opacity: 0.3; }
 }
 @media (max-width: 640px) {
+  .head-tools,
   .step-tool,
   .step-args {
     display: none;

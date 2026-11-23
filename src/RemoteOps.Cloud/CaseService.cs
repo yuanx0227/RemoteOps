@@ -35,6 +35,7 @@ public sealed class CaseService(
     KnowledgeStore knowledge,
     CodeSnapshotService code,
     CaseEventBus bus,
+    MemoryStore memory,
     ILogger<CaseService> logger)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -67,7 +68,7 @@ public sealed class CaseService(
             throw;
         }
 
-        _ = Task.Run(() => RunTurnAsync(caseId, question, cts));
+        _ = Task.Run(() => RunTurnAsync(caseId, userId, question, cts));
         return true;
     }
 
@@ -141,6 +142,50 @@ public sealed class CaseService(
             .SetProperty(c => c.RootCause, rootCause)
             .SetProperty(c => c.CloseNote, note));
         await EmitAsync(caseId, CaseEventKind.Closed, new { userId, rating, failureReason, rootCause, note });
+        if (rating is CaseRating.Wrong or CaseRating.Partial && !string.IsNullOrWhiteSpace(rootCause))
+        {
+            LearnFromRootCauseInBackground(caseId, userId, rootCause);
+        }
+    }
+
+    /// <summary>
+    /// 答错或部分对时，运维填的真实根因最有价值：后台让模型从中提炼一条以后用得上的规则存成记忆。
+    /// 只是这一次的偶发故障（某个网关断电之类）提炼不出规则时不记。失败只记日志。
+    /// </summary>
+    private void LearnFromRootCauseInBackground(long caseId, int userId, string rootCause) => _ = Task.Run(async () =>
+    {
+        try
+        {
+            Case @case;
+            await using (AppDb db = await dbFactory.CreateDbContextAsync())
+            {
+                @case = await db.Cases.AsNoTracking().Include(c => c.Site).FirstAsync(c => c.Id == caseId);
+            }
+
+            string? conclusion = await LastAnswerAsync(caseId);
+            LessonDraft? lesson = await LessonExtractor.ExtractAsync(
+                llm, TitleLlm(LlmFor(@case.Site!)), @case.Title, conclusion, rootCause,
+                await memory.LoadForPromptAsync(@case.SiteId, CancellationToken.None), CancellationToken.None);
+            if (lesson is null)
+            {
+                return;
+            }
+
+            Memory m = await memory.AddAsync(lesson.Content, lesson.SiteOnly ? @case.SiteId : null, MemorySource.RootCause, caseId, userId, CancellationToken.None);
+            await EmitAsync(caseId, CaseEventKind.Memory, new { id = m.Id, content = m.Content, siteOnly = m.SiteId is not null });
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "从 case {CaseId} 的真实根因提炼记忆失败", caseId);
+        }
+    });
+
+    private async Task<string?> LastAnswerAsync(long caseId)
+    {
+        await using AppDb db = await dbFactory.CreateDbContextAsync();
+        string? data = await db.CaseEvents.Where(e => e.CaseId == caseId && e.Kind == CaseEventKind.Answer)
+            .OrderByDescending(e => e.Id).Select(e => e.Data).FirstOrDefaultAsync();
+        return data is null ? null : JsonNode.Parse(data)?["text"]?.GetValue<string>();
     }
 
     /// <summary>关闭长时间没有活动的 case（不算评价）。</summary>
@@ -158,7 +203,7 @@ public sealed class CaseService(
         }
     }
 
-    private async Task RunTurnAsync(long caseId, string question, CancellationTokenSource cts)
+    private async Task RunTurnAsync(long caseId, int userId, string question, CancellationTokenSource cts)
     {
         JsonArray history = new();
         TurnStats stats = new(0, 0);
@@ -192,13 +237,16 @@ public sealed class CaseService(
                 return;
             }
 
+            bool hasCodeTools = cloudTools.Count > 0;
+            cloudTools.AddRange(MemoryTools.Create(memory, site, caseId, userId));
             string prompt = PromptBuilder.Build(new PromptContext(
                 site,
                 knowledge.Load(site.SiteId),
                 ExecutorOnline: connection is not null,
                 HasDatabaseTools: executorTools.Any(t => t.Name == "db_query"),
                 productVersion,
-                HasCodeTools: cloudTools.Count > 0));
+                HasCodeTools: hasCodeTools,
+                Memories: await memory.LoadForPromptAsync(site.Id, cts.Token)));
 
             var agent = new AgentSession(
                 hub, llm, LlmFor(site), site, prompt, executorTools, cloudTools,

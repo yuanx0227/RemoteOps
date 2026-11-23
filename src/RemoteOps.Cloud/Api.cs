@@ -20,6 +20,8 @@ public sealed record SiteRequest(
     string? RepoType, string? RepoUrl, string? RepoBranch, string? TagPattern, string? DocsPath,
     string? LlmBaseUrl, string? LlmModel, string? LlmApiKeyEnv, string? LlmThinking, string? LlmReasoningEffort);
 
+public sealed record MemoryRequest(string Content, int? SiteId);
+
 public sealed record UserRequest(string? Username, string DisplayName, string? Password, bool IsAdmin, bool Disabled, List<int>? SiteIds);
 
 /// <summary>当前登录的运维人员。</summary>
@@ -58,6 +60,10 @@ public static class Api
         user.MapGet("/cases/{id:long}/stream", StreamCase);
         user.MapGet("/evaluation", Evaluation);
         user.MapGet("/evaluation.csv", EvaluationCsv);
+        user.MapGet("/memories", ListMemories);
+        user.MapPost("/memories", CreateMemory);
+        user.MapPut("/memories/{id:long}", UpdateMemory);
+        user.MapDelete("/memories/{id:long}", DeleteMemory);
 
         RouteGroupBuilder admin = api.MapGroup("/admin").RequireAuthorization("admin");
         admin.MapGet("/sites", AdminListSites);
@@ -124,6 +130,96 @@ public static class Api
     // ---------------- 站点 ----------------
 
     /// <summary>当前用户能访问的站点（管理员可以访问全部站点）。</summary>
+    // ---------------- 记忆 ----------------
+    // 全局记忆所有人可见、可改；站点记忆只有能访问该站点的人可见、可改（和 case 的授权一致）。
+
+    private static async Task<IResult> ListMemories(int? siteId, ClaimsPrincipal p, AppDb db)
+    {
+        CurrentUser me = CurrentUser.From(p);
+        IQueryable<int> visible = VisibleSites(db, me).Select(s => s.Id);
+        IQueryable<Memory> q = db.Memories.Where(m => m.SiteId == null || visible.Contains(m.SiteId.Value));
+        if (siteId is not null)
+        {
+            q = q.Where(m => m.SiteId == null || m.SiteId == siteId);
+        }
+
+        var list = await q.OrderByDescending(m => m.UpdatedAt)
+            .Select(m => new
+            {
+                m.Id,
+                m.Content,
+                site = m.Site == null ? null : new { m.Site.Id, m.Site.Name },
+                m.Source,
+                m.CaseId,
+                createdBy = m.CreatedBy == null ? null : m.CreatedBy.DisplayName,
+                updatedBy = m.UpdatedBy == null ? null : m.UpdatedBy.DisplayName,
+                m.CreatedAt,
+                m.UpdatedAt,
+            })
+            .ToListAsync();
+        return Results.Ok(list);
+    }
+
+    private static async Task<IResult> CreateMemory(MemoryRequest req, ClaimsPrincipal p, AppDb db, MemoryStore memory)
+    {
+        CurrentUser me = CurrentUser.From(p);
+        if (req.SiteId is not null && !await VisibleSites(db, me).AnyAsync(s => s.Id == req.SiteId))
+        {
+            return Results.BadRequest(new { message = "没有这个站点的权限" });
+        }
+
+        try
+        {
+            Memory m = await memory.AddAsync(req.Content, req.SiteId, MemorySource.Manual, null, me.Id, CancellationToken.None);
+            return Results.Ok(new { m.Id });
+        }
+        catch (CloudToolException ex)
+        {
+            return Results.BadRequest(new { message = ex.Message });
+        }
+    }
+
+    private static async Task<IResult> UpdateMemory(long id, MemoryRequest req, ClaimsPrincipal p, AppDb db, MemoryStore memory)
+    {
+        CurrentUser me = CurrentUser.From(p);
+        if (!await CanEditMemoryAsync(db, me, id))
+        {
+            return Results.NotFound();
+        }
+
+        if (req.SiteId is not null && !await VisibleSites(db, me).AnyAsync(s => s.Id == req.SiteId))
+        {
+            return Results.BadRequest(new { message = "没有这个站点的权限" });
+        }
+
+        try
+        {
+            await memory.UpdateAsync(id, req.Content, req.SiteId, me.Id, null, CancellationToken.None);
+            return Results.Ok();
+        }
+        catch (CloudToolException ex)
+        {
+            return Results.BadRequest(new { message = ex.Message });
+        }
+    }
+
+    private static async Task<IResult> DeleteMemory(long id, ClaimsPrincipal p, AppDb db, MemoryStore memory)
+    {
+        if (!await CanEditMemoryAsync(db, CurrentUser.From(p), id))
+        {
+            return Results.NotFound();
+        }
+
+        await memory.DeleteAsync(id, null, CancellationToken.None);
+        return Results.Ok();
+    }
+
+    private static async Task<bool> CanEditMemoryAsync(AppDb db, CurrentUser me, long id)
+    {
+        IQueryable<int> visible = VisibleSites(db, me).Select(s => s.Id);
+        return await db.Memories.AnyAsync(m => m.Id == id && (m.SiteId == null || visible.Contains(m.SiteId.Value)));
+    }
+
     private static IQueryable<Site> VisibleSites(AppDb db, CurrentUser me) =>
         me.IsAdmin ? db.Sites : db.Sites.Where(s => db.UserSites.Any(us => us.UserId == me.Id && us.SiteId == s.Id));
 

@@ -122,6 +122,42 @@ public sealed class Case
     public string? CloseNote { get; set; }
 }
 
+/// <summary>
+/// agent 的记忆：运维在排查中教给它的业务知识（单号规则、数据在哪张表、哪个库是历史库等），以后的排查自动带上。
+/// SiteId 为空表示全局记忆，对所有站点生效；否则只对该站点生效。记下即生效，运维可以随时在 Web 端修改、删除。
+/// </summary>
+public sealed class Memory
+{
+    public long Id { get; set; }
+    public int? SiteId { get; set; }
+    public Site? Site { get; set; }
+    public string Content { get; set; } = "";
+
+    /// <summary>agent（排查中记下）、rootcause（结案时从真实根因提炼）、manual（在 Web 端手动添加）。</summary>
+    public string Source { get; set; } = MemorySource.Agent;
+
+    /// <summary>从哪个 case 里来的；手动添加的为空。</summary>
+    public long? CaseId { get; set; }
+
+    /// <summary>谁教的或谁添加的：排查中记下的是提问的运维。</summary>
+    public int? CreatedById { get; set; }
+    public User? CreatedBy { get; set; }
+
+    /// <summary>最后修改的人（agent 改的也记提问的运维）。</summary>
+    public int? UpdatedById { get; set; }
+    public User? UpdatedBy { get; set; }
+
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public static class MemorySource
+{
+    public const string Agent = "agent";
+    public const string RootCause = "rootcause";
+    public const string Manual = "manual";
+}
+
 /// <summary>排查过程中的一条记录：提问、进度、工具调用、结论、错误、结案。也是审计记录。</summary>
 public sealed class CaseEvent
 {
@@ -145,6 +181,9 @@ public static class CaseEventKind
 
     /// <summary>模型生成的 case 标题（建 case 后异步生成，生成前先用问题的前几十个字）。</summary>
     public const string Title = "title";
+
+    /// <summary>结案后从真实根因提炼出的记忆（排查中 agent 记下的走普通工具事件）。</summary>
+    public const string Memory = "memory";
 }
 
 public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
@@ -154,6 +193,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
     public DbSet<UserSite> UserSites => Set<UserSite>();
     public DbSet<Case> Cases => Set<Case>();
     public DbSet<CaseEvent> CaseEvents => Set<CaseEvent>();
+    public DbSet<Memory> Memories => Set<Memory>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -198,6 +238,18 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
             e.Property(x => x.Kind).HasMaxLength(16);
             e.HasIndex(x => new { x.CaseId, x.Id });
             e.HasOne<Case>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<Memory>(e =>
+        {
+            e.ToTable("memories");
+            e.Property(x => x.Source).HasMaxLength(16);
+            e.HasIndex(x => x.SiteId);
+            e.HasOne(x => x.Site).WithMany().HasForeignKey(x => x.SiteId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.CreatedBy).WithMany().HasForeignKey(x => x.CreatedById).OnDelete(DeleteBehavior.SetNull);
+            e.HasOne(x => x.UpdatedBy).WithMany().HasForeignKey(x => x.UpdatedById).OnDelete(DeleteBehavior.SetNull);
+            // case 删除后记忆保留，只是不再能追溯来源。
+            e.HasOne<Case>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.SetNull);
         });
     }
 }

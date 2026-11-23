@@ -1,8 +1,8 @@
 <template>
   <div class="login-page">
+    <ThemeSwitch class="corner" />
     <el-card class="login-card" shadow="never">
       <h2>RemoteOps 远程运维</h2>
-      <p class="muted">运维描述现象，agent 远程取证，给出原因和方案</p>
       <el-form @submit.prevent="login">
         <el-form-item>
           <el-input v-model="username" placeholder="用户名" size="large" autocomplete="username" />
@@ -21,6 +21,7 @@ import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api, session } from '../api'
+import ThemeSwitch from '../components/ThemeSwitch.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -57,10 +58,12 @@ async function login() {
   max-width: 380px;
 }
 h2 {
-  margin: 0 0 6px;
-}
-.muted {
   margin: 0 0 20px;
+}
+.corner {
+  position: fixed;
+  top: 12px;
+  right: 12px;
 }
 .full {
   width: 100%;

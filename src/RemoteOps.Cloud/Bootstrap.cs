@@ -52,4 +52,31 @@ public static class Bootstrap
             Console.WriteLine($"已从配置文件导入 {options.Sites.Count} 个站点。之后请在 Web 端的「站点管理」里维护，并重置令牌。");
         }
     }
+
+    /// <summary>
+    /// 重置 admin 的密码（随机生成并打印），同时解除禁用、恢复管理员权限。
+    /// 只能在服务器上通过命令行执行，能运行它的人本来就能改数据库，所以不需要旧密码。
+    /// </summary>
+    public static async Task<int> ResetAdminPasswordAsync(IServiceProvider services)
+    {
+        var dbFactory = services.GetRequiredService<IDbContextFactory<AppDb>>();
+        await using AppDb db = await dbFactory.CreateDbContextAsync();
+        User? admin = await db.Users.FirstOrDefaultAsync(u => u.Username == "admin");
+        if (admin is null)
+        {
+            Console.WriteLine("没有 admin 账号。");
+            return 1;
+        }
+
+        string password = Secrets.NewPassword();
+        admin.PasswordHash = Secrets.HashPassword(password);
+        admin.Disabled = false;
+        admin.IsAdmin = true;
+        await db.SaveChangesAsync();
+        Console.WriteLine("==================================================");
+        Console.WriteLine($"已重置 admin 的密码：{password}");
+        Console.WriteLine("请登录 Web 端后立即修改密码。");
+        Console.WriteLine("==================================================");
+        return 0;
+    }
 }

@@ -1,6 +1,7 @@
 <template>
   <div class="page">
     <div class="toolbar">
+      <SidebarToggle />
       <h1 class="page-title">评估</h1>
       <el-select v-model="siteId" placeholder="全部站点" clearable size="small" style="width: 160px" @change="load">
         <el-option v-for="s in sites" :key="s.id" :label="s.name" :value="s.id" />
@@ -55,6 +56,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api, formatSeconds, ratingText, ratingType } from '../api'
+import SidebarToggle from '../components/SidebarToggle.vue'
 
 const router = useRouter()
 const sites = ref([])
@@ -103,13 +105,13 @@ onMounted(async () => {
   font-weight: 600;
 }
 .num.ok {
-  color: #67c23a;
+  color: var(--el-color-success);
 }
 .num.warn {
-  color: #e6a23c;
+  color: var(--el-color-warning);
 }
 .num.bad {
-  color: #f56c6c;
+  color: var(--el-color-danger);
 }
 .reasons {
   display: flex;

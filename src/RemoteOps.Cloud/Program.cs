@@ -17,6 +17,10 @@ catch
 }
 
 // 内容根目录固定为程序所在目录，这样无论从哪里启动都能找到 appsettings.json、knowledge 和 wwwroot。
+// --reset-admin-password：忘了管理员密码时，在服务器上运行一次，重置 admin 的密码并打印出来，然后退出。
+bool resetAdminPassword = args.Contains("--reset-admin-password");
+args = args.Where(a => a != "--reset-admin-password").ToArray();
+
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     Args = args,
@@ -36,6 +40,7 @@ builder.Services.AddSingleton(new LlmClient(new HttpClient { Timeout = Timeout.I
 builder.Services.AddSingleton(new KnowledgeStore(Path.Combine(contentRoot, options.KnowledgeDir), options.MaxKnowledgeChars));
 builder.Services.AddSingleton(sp => new CodeSnapshotService(options, contentRoot, sp.GetRequiredService<ILogger<CodeSnapshotService>>()));
 builder.Services.AddSingleton<CaseEventBus>();
+builder.Services.AddSingleton<MemoryStore>();
 builder.Services.AddSingleton<CaseService>();
 builder.Services.AddHostedService<CaseIdleCloser>();
 builder.Services.ConfigureHttpJsonOptions(o =>
@@ -67,9 +72,24 @@ var app = builder.Build();
 
 await Bootstrap.RunAsync(app.Services, options);
 
+if (resetAdminPassword)
+{
+    return await Bootstrap.ResetAdminPasswordAsync(app.Services);
+}
+
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
 app.UseDefaultFiles();
-app.UseStaticFiles();
+// index.html 不缓存，否则发布新版本后浏览器还会加载旧页面；assets 下的文件名带内容哈希，可以长期缓存。
+var staticFiles = new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        ctx.Context.Response.Headers.CacheControl = ctx.File.Name.Equals("index.html", StringComparison.OrdinalIgnoreCase)
+            ? "no-cache"
+            : ctx.Context.Request.Path.StartsWithSegments("/assets") ? "public, max-age=31536000, immutable" : "no-cache";
+    },
+};
+app.UseStaticFiles(staticFiles);
 app.UseAuthentication();
 app.UseAuthorization();
 
@@ -91,7 +111,7 @@ app.Map("/ws/executor", async (HttpContext context, ExecutorHub hub) =>
 app.MapApi();
 
 // Web 端是单页应用：除 /api 和 /ws 之外的路径都返回 index.html。
-app.MapFallbackToFile("index.html");
+app.MapFallbackToFile("index.html", staticFiles);
 
 if (!string.IsNullOrWhiteSpace(options.Llm.ApiKeyEnv) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable(options.Llm.ApiKeyEnv)))
 {
@@ -108,3 +128,4 @@ Console.WriteLine($"RemoteOps 云端启动：模型 {options.Llm.Model}（{optio
 Console.WriteLine($"Web 端：{listenUrl.Replace("0.0.0.0", "localhost")}    执行器接入地址：{listenUrl}/ws/executor（执行器配置里要写实际 IP 或域名）");
 
 await app.RunAsync();
+return 0;
