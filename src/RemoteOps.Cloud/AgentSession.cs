@@ -67,17 +67,24 @@ public sealed class AgentSession(
             {
                 history.Add(new JsonObject { ["role"] = "user", ["content"] = ContextManager.ToolLimitNotice });
             }
+            else if (round > 0 && round == maxRounds - ContextManager.ToolLimitWarnRoundsLeft)
+            {
+                // 快到上限时提醒：卡在只有运维知道的信息上就先问，别把剩下的轮次耗在试错上（docs/adr/0019）。
+                history.Add(new JsonObject { ["role"] = "user", ["content"] = ContextManager.ToolLimitWarning });
+            }
 
+            // 到了上限只给 ask_user：缺信息时还能弹出带选项的问题卡片，而不是在回答里写一句「待确认」。
+            JsonArray roundTools = lastRound ? new JsonArray(AskUser.Definition()) : tools;
             await emit(CaseEventKind.Progress, new { text = round == 0 ? "思考中……" : $"第 {round + 1} 轮分析……", context = ContextInfo() });
             LlmReply reply;
             try
             {
-                reply = await llm.ChatAsync(llmOptions, await BuildRequestAsync(history, aggressive: false, ct), tools, ct);
+                reply = await llm.ChatAsync(llmOptions, await BuildRequestAsync(history, aggressive: false, ct), roundTools, ct);
             }
             catch (LlmException ex) when (ContextManager.IsContextOverflow(ex.Message))
             {
                 // 估算的长度不准（不同模型的 token 换算不同）时的兜底：把以前的轮次全部总结掉，再试一次。
-                reply = await llm.ChatAsync(llmOptions, await BuildRequestAsync(history, aggressive: true, ct), tools, ct);
+                reply = await llm.ChatAsync(llmOptions, await BuildRequestAsync(history, aggressive: true, ct), roundTools, ct);
             }
 
             Calibrate(reply.Usage);
@@ -90,10 +97,23 @@ public sealed class AgentSession(
             {
                 if (calls is { Count: > 0 })
                 {
-                    // 最后一轮仍然要调工具：补上"未执行"的结果，保持对话历史完整。
+                    // 最后一轮：只执行提问，其他调用补上「未执行」的结果，保持对话历史完整。
+                    bool askedAtLimit = false;
                     foreach (JsonObject call in calls.OfType<JsonObject>())
                     {
-                        history.Add(ToolMessage(Text(call["id"]) ?? "", "[denied] 已达到工具调用上限，本次调用未执行。"));
+                        string result = "[denied] 已达到工具调用上限，本次调用未执行。";
+                        if (Text(call["function"]?["name"]) == AskUser.Name)
+                        {
+                            (result, bool now) = await AskAsync(Text(call["function"]?["arguments"]) ?? "{}", askedAtLimit);
+                            askedAtLimit |= now;
+                        }
+
+                        history.Add(ToolMessage(Text(call["id"]) ?? "", result));
+                    }
+
+                    if (askedAtLimit)
+                    {
+                        return new TurnStats(toolCalls, stopwatch.Elapsed.TotalSeconds);
                     }
                 }
 
@@ -132,22 +152,8 @@ public sealed class AgentSession(
 
                 if (name == AskUser.Name)
                 {
-                    // 向运维提问：界面上显示问题卡片，这一轮到此结束，运维的回答作为下一轮的提问发来（docs/adr/0017）。
-                    AskUser.Question? q = TryParseArgs(rawArgs, out JsonObject askArgs) ? AskUser.Parse(askArgs) : null;
-                    if (q is null)
-                    {
-                        result = AskUser.InvalidResult;
-                    }
-                    else if (asked)
-                    {
-                        result = AskUser.OneAtATimeResult;
-                    }
-                    else
-                    {
-                        asked = true;
-                        await emit(CaseEventKind.Question, new { text = q.Text, options = q.Options, reason = q.Reason, context = ContextInfo() });
-                        result = AskUser.AskedResult;
-                    }
+                    (result, bool now) = await AskAsync(rawArgs, asked);
+                    asked |= now;
                 }
                 else if (!TryParseArgs(rawArgs, out JsonObject args))
                 {
@@ -273,6 +279,27 @@ public sealed class AgentSession(
                 history.Add(ToolMessage(id, "[cancelled] 本次调用被中断，没有结果。"));
             }
         }
+    }
+
+    /// <summary>
+    /// 向运维提问：界面上显示问题卡片，这一轮到此结束，运维的回答作为下一轮的提问发来（docs/adr/0017）。
+    /// 同一次回复里只发第一个问题。返回给模型的工具结果，以及这次是否真的提问了。
+    /// </summary>
+    private async Task<(string Result, bool Asked)> AskAsync(string rawArgs, bool alreadyAsked)
+    {
+        AskUser.Question? q = TryParseArgs(rawArgs, out JsonObject args) ? AskUser.Parse(args) : null;
+        if (q is null)
+        {
+            return (AskUser.InvalidResult, false);
+        }
+
+        if (alreadyAsked)
+        {
+            return (AskUser.OneAtATimeResult, false);
+        }
+
+        await emit(CaseEventKind.Question, new { text = q.Text, options = q.Options, reason = q.Reason, context = ContextInfo() });
+        return (AskUser.AskedResult, true);
     }
 
     private async Task<(Envelope Env, long Ms)> CallExecutorAsync(string name, JsonObject args, CancellationToken ct)

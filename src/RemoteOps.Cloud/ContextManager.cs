@@ -39,8 +39,24 @@ public static class ContextManager
     public const string SummaryPrefix = "【之前排查的摘要】";
     public const string SummaryAck = "好的，我会基于这些要点继续排查。";
 
-    /// <summary>达到工具调用上限时插入的提示，它不是运维的提问，不算新一轮。</summary>
-    public const string ToolLimitNotice = "已达到本次排查的工具调用上限。请不要再调用工具，基于已有证据给出结论，并说明还缺哪些信息。";
+    /// <summary>
+    /// 达到工具调用上限时插入的提示，它不是运维的提问，不算新一轮。这一步只提供 ask_user（docs/adr/0019）。
+    /// </summary>
+    public const string ToolLimitNotice =
+        "已达到本次排查的工具调用上限，除了 ask_user 不能再调用工具。还缺的信息只有运维知道时（查哪个库、指的是哪台设备、业务口径），" +
+        "用 ask_user 问，答案是几种情况之一时给 options；否则基于已有证据给出结论，并说明还缺哪些信息。";
+
+    /// <summary>还剩几轮时提醒模型（docs/adr/0019）。</summary>
+    public const int ToolLimitWarnRoundsLeft = 3;
+
+    /// <summary>快到工具调用上限时插入的提醒，不算新一轮。</summary>
+    public const string ToolLimitWarning =
+        "提醒：本次排查只剩 3 轮工具调用了。如果卡在只有运维知道的信息上（查哪个库、指的是哪台设备、业务口径），" +
+        "现在就用 ask_user 问，不要继续换库、换表、换写法试错；否则抓紧取证，准备下结论。";
+
+    /// <summary>系统插入的 user 消息（不是运维开启的新一轮）：上限提示、快到上限的提醒、运维在这一轮进行中的插话。</summary>
+    private static bool IsInjected(string? content) =>
+        content == ToolLimitNotice || content == ToolLimitWarning || (content?.StartsWith(AgentSession.InterjectionPrefix, StringComparison.Ordinal) ?? false);
 
     private static readonly Regex Overflow = new(
         @"context[_ ]length|maximum context|context window|too many tokens|prompt is too long|maximum.{0,40}tokens|input.{0,20}too long|上下文.{0,10}(超|长)",
@@ -52,7 +68,7 @@ public static class ContextManager
         var starts = new List<int>();
         for (int i = 0; i < history.Count; i++)
         {
-            if (Role(history[i]) == "user" && Content(history[i]) != ToolLimitNotice)
+            if (Role(history[i]) == "user" && !IsInjected(Content(history[i])))
             {
                 starts.Add(i);
             }

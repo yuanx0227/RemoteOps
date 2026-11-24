@@ -87,7 +87,7 @@ public sealed class LlmOptions
     public string? ReasoningEffort { get; set; } = "high";
 
     /// <summary>一次提问内最多调用几轮工具。</summary>
-    public int MaxToolRounds { get; set; } = 15;
+    public int MaxToolRounds { get; set; } = 50;
 
     public int TimeoutSeconds { get; set; } = 300;
 
