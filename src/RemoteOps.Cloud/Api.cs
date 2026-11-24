@@ -314,6 +314,8 @@ public static class Api
             hasRepo = !string.IsNullOrWhiteSpace(s.RepoUrl),
             // 执行器是否允许变更（executor.json 的 allowChanges）
             allowChanges = c?.Tools.Any(t => t.Risk == RiskLevel.Change),
+            // 是否允许 agent 提出执行任意命令（executor.json 的 allowShell）
+            allowShell = c?.Tools.Any(t => t.Name == "run_command" && t.Risk == RiskLevel.Change),
         };
     }
 

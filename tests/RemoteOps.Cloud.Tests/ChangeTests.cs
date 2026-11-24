@@ -15,6 +15,13 @@ public class ChangeTests
     }
 
     [Fact]
+    public void Describe_run_command_shows_the_command()
+    {
+        var c = new ChangeRequest { Tool = "run_command", Args = """{"command": "Stop-Process -Id 20136", "reason": "进程卡死"}""" };
+        Assert.Equal("执行命令 Stop-Process -Id 20136", ChangeStore.Describe(c));
+    }
+
+    [Fact]
     public void Describe_other_tools_omits_reason()
     {
         var c = new ChangeRequest { Tool = "clean_dir", Args = """{"reason": "磁盘满", "path": "/tmp/x"}""" };

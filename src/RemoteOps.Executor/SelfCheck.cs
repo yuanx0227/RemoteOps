@@ -45,6 +45,10 @@ public static class SelfCheck
                 : throw new InvalidOperationException(
                     "当前不是以" + (OperatingSystem.IsWindows() ? "管理员身份" : " root ") + "运行，启停服务会因为权限不足失败。" +
                     "请提权运行执行器；不需要变更就在 executor.json 里设 allowChanges: false"));
+            Console.WriteLine(options.AllowShell
+                ? "[说明] 任意命令：允许（run_command，每次都要运维在 Web 端确认完整命令；只想放开启停服务就设 allowShell: false）"
+                : "[说明] 任意命令：已关闭（allowShell: false），变更只能启动、停止、重启服务");
+            Console.WriteLine();
         }
 
         Console.WriteLine(failures == 0 ? "自检通过。" : $"自检发现 {failures} 个问题，见上面的 [失败]。");

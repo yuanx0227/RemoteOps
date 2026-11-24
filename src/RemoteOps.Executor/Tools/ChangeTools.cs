@@ -98,3 +98,74 @@ public sealed class ServiceControlTool : ToolBase
         }
     }
 }
+
+/// <summary>
+/// 在服务器上执行一条 agent 写的命令（Windows 用 PowerShell，Linux 用 /bin/sh）。运维在确认框里看到完整命令、确认后才会执行（docs/adr/0012）。
+/// 用来兜底专用工具覆盖不到的变更，例如结束并重新拉起一个不是服务的程序。命令内容不做任何校验：关卡只有运维的确认。
+/// </summary>
+public sealed class RunCommandTool : ToolBase
+{
+    public const int MaxCommandChars = 4000;
+
+    private readonly CommandRunner _runner;
+    private readonly SemaphoreSlim _busy = new(1, 1);
+
+    public RunCommandTool(ExecutorContext ctx)
+        : base(
+            "run_command",
+            $"在服务器上执行一条命令（{(OperatingSystem.IsWindows() ? "Windows PowerShell，出错即停止" : "/bin/sh")}）。" +
+            "调用后不会马上执行：运维在界面上看到完整命令并确认后才执行，执行结果会再告诉你。" +
+            "只用来做专用工具做不到的变更，例如结束并重新拉起一个不是服务的程序；启停服务用 service_control，查看信息用只读工具，不要用它查。" +
+            "命令要一次写完整、不能等待交互输入，多步操作写在同一条命令里，" +
+            $"超过 {ctx.Options.ChangeTimeoutSeconds} 秒会被终止。" +
+            (OperatingSystem.IsWindows()
+                ? "启动常驻程序用 Start-Process（带 -WorkingDirectory），不要直接运行它，否则命令会一直等到超时。"
+                : "启动常驻程序用 setsid nohup 程序 >/dev/null 2>&1 &，否则命令会一直等到超时。"),
+            Schema.Object(
+                new Prop("command", "string", "要执行的完整命令。会原样显示给运维确认", Required: true),
+                new Prop("reason", "string", "为什么要这样做：根据什么证据判断能解决问题，对现场有什么影响。会显示给运维确认", Required: true)),
+            RiskLevel.Change)
+    {
+        _runner = new CommandRunner(TimeSpan.FromSeconds(ctx.Options.ChangeTimeoutSeconds));
+    }
+
+    public override async Task<string> ExecuteAsync(JsonObject args, CancellationToken ct)
+    {
+        string command = Args.Required(args, "command");
+        if (command.Length > MaxCommandChars)
+        {
+            throw new ToolException($"命令太长（超过 {MaxCommandChars} 个字符），请拆小或写得更精简。");
+        }
+
+        if (command.Contains('\0'))
+        {
+            throw new ToolException("命令里不能有空字符。");
+        }
+
+        if (!await _busy.WaitAsync(0, ct))
+        {
+            throw new ToolDeniedException("另一条命令正在执行，请稍后再试。");
+        }
+
+        try
+        {
+            Log.Info($"执行运维确认的命令：{command}");
+            CommandResult result = OperatingSystem.IsWindows()
+                ? await _runner.PowerShellScriptAsync("$ErrorActionPreference='Stop'\n" + command, ct)
+                : await _runner.RunAsync("/bin/sh", new[] { "-c", command }, ct);
+            if (result.TimedOut || result.ExitCode != 0)
+            {
+                string hint = Environment.IsPrivilegedProcess
+                    ? ""
+                    : "\n[提示] 执行器当前不是以" + (OperatingSystem.IsWindows() ? "管理员身份" : " root ") + "运行，失败可能是权限不足。";
+                throw new ToolException($"命令执行失败：\n{result.Combined()}{hint}");
+            }
+
+            return "命令执行完毕：\n" + result.Combined();
+        }
+        finally
+        {
+            _busy.Release();
+        }
+    }
+}

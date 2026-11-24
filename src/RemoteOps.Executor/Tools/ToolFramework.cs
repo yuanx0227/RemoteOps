@@ -256,6 +256,12 @@ public static class ToolFactory
         if (ctx.Options.AllowChanges)
         {
             tools.Add(new ServiceControlTool(ctx));
+
+            // 任意命令（docs/adr/0012）：同样要运维确认，可以用 allowShell: false 单独关掉。
+            if (ctx.Options.AllowShell)
+            {
+                tools.Add(new RunCommandTool(ctx));
+            }
         }
 
         return new ToolRegistry(

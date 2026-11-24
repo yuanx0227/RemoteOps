@@ -27,7 +27,7 @@
       <el-table-column label="变更" width="110">
         <template #default="{ row }">
           <el-tooltip v-if="row.state.online" placement="top"
-            :content="row.state.allowChanges ? 'agent 可以提出启动、停止、重启服务，运维确认后执行' : '执行器的 executor.json 里 allowChanges 是 false，只能只读排查'">
+            :content="row.state.allowChanges ? (row.state.allowShell ? 'agent 可以提出启停服务和执行命令' : 'agent 可以提出启停服务（allowShell 是 false，不能执行命令）') + '，运维确认后执行' : '执行器的 executor.json 里 allowChanges 是 false，只能只读排查'">
             <el-tag :type="row.state.allowChanges ? 'success' : 'info'" size="small" effect="plain">{{ row.state.allowChanges ? '允许' : '已关闭' }}</el-tag>
           </el-tooltip>
         </template>

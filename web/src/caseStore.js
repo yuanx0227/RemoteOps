@@ -75,6 +75,7 @@ export const toolLabels = {
   list_services: '服务列表',
   service_status: '服务状态',
   service_control: '提出服务操作',
+  run_command: '提出执行命令',
   top_processes: '进程占用',
   system_events: '系统事件日志',
   list_files: '列出文件',

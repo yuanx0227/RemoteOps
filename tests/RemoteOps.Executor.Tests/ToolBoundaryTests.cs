@@ -281,14 +281,14 @@ public sealed class ToolRegistryTests : IDisposable
     }
 
     [Fact]
-    public void Only_service_control_is_a_change_tool()
+    public void Only_service_control_and_run_command_are_change_tools()
     {
         // 新加的工具默认应该是只读的；变更工具要在这里显式列出来，提醒评审它需要运维确认。
         var ctx = new ExecutorContext(new ExecutorOptions { AuditLogFile = AuditPath }, new Inventory());
 
         List<ToolDefinition> definitions = ToolFactory.Create(ctx).Definitions;
 
-        Assert.Equal(new[] { "service_control" }, definitions.Where(d => d.Risk != RiskLevel.ReadOnly).Select(d => d.Name));
+        Assert.Equal(new[] { "service_control", "run_command" }, definitions.Where(d => d.Risk != RiskLevel.ReadOnly).Select(d => d.Name));
     }
 
     [Fact]

@@ -86,6 +86,12 @@ public sealed class ExecutorOptions
     /// <summary>启动、停止、重启服务的超时时间。</summary>
     public int ChangeTimeoutSeconds { get; set; } = 120;
 
+    /// <summary>
+    /// 是否提供 run_command（运维确认后执行任意命令，见 docs/adr/0012）。只在 AllowChanges 为 true 时生效。
+    /// 默认允许；只想放开启停服务、不想放开任意命令时设为 false。
+    /// </summary>
+    public bool AllowShell { get; set; } = true;
+
     [JsonIgnore]
     public string BaseDir { get; private set; } = AppContext.BaseDirectory;
 

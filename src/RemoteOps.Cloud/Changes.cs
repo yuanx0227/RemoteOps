@@ -186,6 +186,11 @@ public sealed class ChangeStore(IDbContextFactory<AppDb> dbFactory, CaseEventWri
             return $"{ServiceActions.GetValueOrDefault(action, action)}服务 {name}";
         }
 
+        if (c.Tool == "run_command" && Str(args, "command") is { } command)
+        {
+            return $"执行命令 {command}";
+        }
+
         args.Remove("reason");
         string values = string.Join(" ", args.Select(kv => Str(args, kv.Key) ?? kv.Value?.ToJsonString()));
         return $"{c.Tool} {values}".Trim();
@@ -289,7 +294,7 @@ public sealed class ChangeService(
 
         if (!connection.Tools.Any(t => t.Name == request.Tool && t.Risk == RiskLevel.Change))
         {
-            return "这个站点的执行器不允许变更（executor.json 里 allowChanges 是 false），不能执行。";
+            return "这个站点的执行器不允许这个变更（executor.json 里 allowChanges 或 allowShell 是 false），不能执行。";
         }
 
         if (!_executing.TryAdd(caseId, 0))

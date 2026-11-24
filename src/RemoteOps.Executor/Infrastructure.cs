@@ -165,6 +165,20 @@ public sealed class CommandRunner(TimeSpan timeout)
             "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; " + script,
         }, ct);
 
+    /// <summary>
+    /// 用 Windows PowerShell 执行一段任意脚本（例如运维确认过的命令）。用 -EncodedCommand 传递，
+    /// 脚本里的引号、换行不会被命令行解析改掉。输出强制为 UTF-8。
+    /// </summary>
+    public Task<CommandResult> PowerShellScriptAsync(string script, CancellationToken ct)
+    {
+        string full = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'\n" + script;
+        return RunAsync("powershell.exe", new[]
+        {
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(full)),
+        }, ct);
+    }
+
     private static async Task<string> SafeRead(Task<string> task)
     {
         try

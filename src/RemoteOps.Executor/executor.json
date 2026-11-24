@@ -74,5 +74,9 @@
   // 是否允许变更（启动、停止、重启服务）。agent 只能提出，每次都要运维在 Web 端确认后才会执行（见 docs/adr/0010）。
   // 不想让这台服务器上发生任何变更时设为 false
   "allowChanges": true,
-  "changeTimeoutSeconds": 120
+  "changeTimeoutSeconds": 120,
+
+  // 是否允许 agent 提出执行任意命令（run_command，例如结束并重新拉起一个不是服务的程序）。
+  // 同样每次都要运维确认，确认框里显示完整命令（见 docs/adr/0012）。只想放开启停服务时设为 false；allowChanges 为 false 时这项不起作用
+  "allowShell": true
 }

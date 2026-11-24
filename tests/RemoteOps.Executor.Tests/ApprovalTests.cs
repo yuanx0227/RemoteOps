@@ -29,18 +29,22 @@ public sealed class ApprovalTests : IDisposable
     private ToolRegistry Registry(params ITool[] tools) =>
         new(tools, new Redactor(Array.Empty<RedactionRule>()), 2000, new AuditLog(Path.Combine(_tmp.Path, "audit.log")));
 
-    private static Envelope ApprovedCall(JsonObject? args = null)
+    private static Envelope ApprovedCall(JsonObject? args = null, string tool = "service_control")
     {
         string callId = Guid.NewGuid().ToString("N")[..12];
         return new Envelope
         {
             Type = MessageTypes.ToolCall,
             CallId = callId,
-            Tool = "service_control",
+            Tool = tool,
             Args = args ?? new JsonObject { ["name"] = "collector", ["action"] = "restart", ["reason"] = "服务已退出" },
-            Approval = new Approval { CallId = callId, Tool = "service_control", CaseId = 7, By = "zhangsan", At = DateTimeOffset.UtcNow },
+            Approval = new Approval { CallId = callId, Tool = tool, CaseId = 7, By = "zhangsan", At = DateTimeOffset.UtcNow },
         };
     }
+
+    private ToolRegistry Real(bool allowChanges = true, bool allowShell = true) => ToolFactory.Create(new ExecutorContext(
+        new ExecutorOptions { AllowChanges = allowChanges, AllowShell = allowShell, AuditLogFile = Path.Combine(_tmp.Path, "audit.log") },
+        new Inventory()));
 
     [Fact]
     public async Task Executes_with_approval_and_audits_approver()
@@ -99,14 +103,46 @@ public sealed class ApprovalTests : IDisposable
     }
 
     [Fact]
-    public void Service_control_is_offered_unless_changes_are_disabled()
+    public void Change_tools_are_offered_unless_disabled()
     {
-        ToolRegistry Build(bool allow) => ToolFactory.Create(new ExecutorContext(
-            new ExecutorOptions { AllowChanges = allow, AuditLogFile = Path.Combine(_tmp.Path, "audit.log") }, new Inventory()));
+        string[] ChangeTools(ToolRegistry r) => r.Definitions.Where(d => d.Risk == RiskLevel.Change).Select(d => d.Name).Order().ToArray();
 
-        ToolDefinition tool = Assert.Single(Build(true).Definitions, d => d.Risk == RiskLevel.Change);
-        Assert.Equal("service_control", tool.Name);
-        Assert.DoesNotContain(Build(false).Definitions, d => d.Risk == RiskLevel.Change);
+        Assert.Equal(new[] { "run_command", "service_control" }, ChangeTools(Real()));
+        Assert.Equal(new[] { "service_control" }, ChangeTools(Real(allowShell: false)));
+        Assert.Empty(ChangeTools(Real(allowChanges: false)));
+        Assert.Empty(ChangeTools(Real(allowChanges: false, allowShell: true)));
+    }
+
+    [Fact]
+    public async Task Run_command_needs_approval()
+    {
+        Envelope call = ApprovedCall(new JsonObject { ["command"] = "echo hi", ["reason"] = "x" }, "run_command");
+        call.Approval = null;
+        Envelope result = await Real().ExecuteAsync(call, default);
+        Assert.Equal(ToolStatus.Denied, result.Status);
+    }
+
+    [Fact]
+    public async Task Run_command_runs_the_approved_command_verbatim()
+    {
+        // 引号、换行原样传给 shell，不会被命令行解析改掉。
+        string command = OperatingSystem.IsWindows()
+            ? "$a = 'it''s \"ok\"'\nWrite-Output $a"
+            : "a=\"it's \\\"ok\\\"\"\necho \"$a\"";
+        Envelope result = await Real().ExecuteAsync(
+            ApprovedCall(new JsonObject { ["command"] = command, ["reason"] = "x" }, "run_command"), default);
+        Assert.Equal(ToolStatus.Ok, result.Status);
+        Assert.Contains("it's \"ok\"", result.Output);
+    }
+
+    [Fact]
+    public async Task Run_command_reports_failure()
+    {
+        string command = OperatingSystem.IsWindows() ? @"Get-Item 'C:\no\such\file'" : "ls /no/such/file";
+        Envelope result = await Real().ExecuteAsync(
+            ApprovedCall(new JsonObject { ["command"] = command, ["reason"] = "x" }, "run_command"), default);
+        Assert.Equal(ToolStatus.Error, result.Status);
+        Assert.Contains("命令执行失败", result.Output);
     }
 
     [Theory]

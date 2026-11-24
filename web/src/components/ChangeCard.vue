@@ -9,8 +9,10 @@
 
     <div class="ap-action">
       <span class="ap-verb">{{ action.verb }}</span>
-      <code v-if="action.target" class="ap-target">{{ action.target }}</code>
+      <code v-if="action.target && !action.block" class="ap-target">{{ action.target }}</code>
     </div>
+    <!-- 命令原样显示（可能多行），运维确认的就是这段文字 -->
+    <pre v-if="action.block" class="ap-command">{{ action.target }}</pre>
 
     <p class="ap-reason">{{ change.reason }}</p>
 
@@ -29,11 +31,15 @@
     <button type="button" class="done-row" :aria-expanded="open" @click="open = !open">
       <el-icon class="done-icon" :class="{ 'is-loading': change.status === 'approved' }"><component :is="state.icon" /></el-icon>
       <span class="done-state">{{ state.text }}</span>
-      <span class="done-action">{{ action.verb }} <code v-if="action.target">{{ action.target }}</code></span>
+      <span class="done-action">{{ action.verb }} <code v-if="action.target">{{ oneLine(action.target) }}</code></span>
       <span class="done-meta">{{ meta }}</span>
       <el-icon class="chevron" :class="{ open }"><ArrowRight /></el-icon>
     </button>
     <div v-if="open" class="done-detail">
+      <template v-if="action.block">
+        <div class="detail-label">命令</div>
+        <pre>{{ action.target }}</pre>
+      </template>
       <div class="detail-label">理由</div>
       <p>{{ change.reason }}</p>
       <template v-if="change.output">
@@ -75,8 +81,12 @@ const states = {
 const action = computed(() => {
   const { tool, args, summary } = props.change
   if (tool === 'service_control' && args?.name) return { verb: serviceVerbs[args.action] || args.action, target: args.name }
+  if (tool === 'run_command' && args?.command) return { verb: '执行命令', target: args.command, block: true }
   return { verb: summary, target: '' }
 })
+
+/** 收起时只显示一行：多行命令把换行换成 ⏎。 */
+const oneLine = (text) => text.replace(/\s*\n\s*/g, ' ⏎ ')
 
 const state = computed(() => states[props.change.status] || { text: props.change.status, icon: Remove })
 
@@ -157,6 +167,20 @@ async function act(kind) {
   border-radius: 6px;
   background: var(--code-inline-bg);
   color: var(--text);
+  word-break: break-all;
+}
+.ap-command {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  max-height: 240px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
   word-break: break-all;
 }
 .ap-reason {
