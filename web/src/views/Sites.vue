@@ -68,11 +68,12 @@
           <span v-else class="muted">未配置</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="230" fixed="right">
+      <el-table-column label="操作" width="270" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button link type="primary" @click="showTools(row)">工具</el-button>
           <el-button link type="danger" @click="resetToken(row)">重置令牌</el-button>
+          <el-button link type="danger" @click="removeSite(row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -325,6 +326,34 @@ async function resetToken(row) {
   try {
     const res = await api.post(`/api/admin/sites/${row.state.id}/token`)
     Object.assign(token, { visible: true, siteId: row.state.siteId, value: res.token })
+    load()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function removeSite(row) {
+  const { id, siteId, name } = row.state
+  const data = row.caseCount
+    ? `该站点的 ${row.caseCount} 个排查记录（含 ${row.changeCount} 条变更审计记录）、站点记忆和用户授权会一起删除，无法恢复。`
+    : '站点记忆和用户授权会一起删除，无法恢复。'
+  try {
+    await ElMessageBox.prompt(
+      `${data}现场执行器的令牌随即失效。请输入站点标识 ${siteId} 确认删除：`,
+      `删除站点「${name}」`,
+      {
+        type: 'warning',
+        confirmButtonText: '删除',
+        confirmButtonClass: 'el-button--danger',
+        inputPlaceholder: siteId,
+        inputValidator: v => v === siteId || '站点标识不一致',
+      })
+  } catch {
+    return
+  }
+  try {
+    await api.del(`/api/admin/sites/${id}`)
+    ElMessage.success(`已删除站点「${name}」`)
     load()
   } catch (e) {
     ElMessage.error(e.message)

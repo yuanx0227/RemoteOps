@@ -90,6 +90,7 @@ public static class Api
         admin.MapPost("/sites", CreateSite);
         admin.MapPut("/sites/{id:int}", UpdateSite);
         admin.MapPost("/sites/{id:int}/token", ResetToken);
+        admin.MapDelete("/sites/{id:int}", DeleteSite);
         admin.MapGet("/executors/pending", ListPendingExecutors);
         admin.MapPost("/executors/pending/{id}/approve", ApproveExecutor);
         admin.MapPost("/executors/pending/{id}/reject", RejectExecutor);
@@ -398,9 +399,16 @@ public static class Api
     private static async Task<IResult> AdminListSites(AppDb db, ExecutorHub hub)
     {
         List<Site> sites = await db.Sites.OrderBy(s => s.Name).ToListAsync();
+        // 删除站点时告诉管理员会连带删掉多少排查和变更记录。
+        Dictionary<int, int> caseCounts = await db.Cases.GroupBy(c => c.SiteId)
+            .Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count);
+        Dictionary<int, int> changeCounts = await db.ChangeRequests.GroupBy(c => c.SiteId)
+            .Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count);
         return Results.Ok(sites.Select(s => new
         {
             state = SiteState(s, hub),
+            caseCount = caseCounts.GetValueOrDefault(s.Id),
+            changeCount = changeCounts.GetValueOrDefault(s.Id),
             s.Description,
             s.RepoType,
             s.RepoUrl,
@@ -516,6 +524,29 @@ public static class Api
         await db.SaveChangesAsync();
         hub.Disconnect(site.SiteId);
         return Results.Ok(new { token });
+    }
+
+    private static async Task<IResult> DeleteSite(
+        int id, ClaimsPrincipal p, AppDb db, CaseService cases, ExecutorHub hub, ILogger<CaseService> logger)
+    {
+        Site? site = await db.Sites.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id);
+        if (site is null)
+        {
+            return Results.NotFound();
+        }
+
+        int caseCount = await db.Cases.CountAsync(c => c.SiteId == id);
+        if (await cases.DeleteSiteAsync(id) is { } error)
+        {
+            return Results.Conflict(new { message = error });
+        }
+
+        // 执行器拿着已失效的令牌重连时会回到「待接入的执行器」。
+        hub.Disconnect(site.SiteId);
+        // 排查记录和审计事件随站点一起删了，留一条日志备查。
+        logger.LogInformation("{User} 删除了站点 {Site}「{Name}」，连同 {Count} 个 case",
+            CurrentUser.From(p).Username, site.SiteId, site.Name, caseCount);
+        return Results.Ok();
     }
 
     // ---------------- 执行器接入（docs/adr/0014） ----------------

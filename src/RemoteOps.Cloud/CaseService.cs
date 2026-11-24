@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
@@ -350,6 +351,55 @@ public sealed class CaseService(
         }
 
         bus.Publish(caseId);
+        return null;
+    }
+
+    /// <summary>
+    /// 删除站点，连同它的所有 case（事件、变更请求随 case 级联删除）、站点记忆及修订记录、整理记录和用户授权。
+    /// 先检查所有 case，任何一个不能删（agent 在排查、变更在执行）就整体不删，返回原因；成功返回 null。
+    /// 调用方负责断开该站点的执行器连接。
+    /// </summary>
+    public async Task<string?> DeleteSiteAsync(int siteId)
+    {
+        List<(long Id, string Title)> list;
+        await using (AppDb db = await dbFactory.CreateDbContextAsync())
+        {
+            list = (await db.Cases.Where(c => c.SiteId == siteId).Select(c => new { c.Id, c.Title }).ToListAsync())
+                .Select(c => (c.Id, c.Title)).ToList();
+        }
+
+        foreach ((long id, string title) in list)
+        {
+            if (await DeleteBlockerAsync(id) is { } blocker)
+            {
+                return $"case #{id}「{title}」：{blocker}";
+            }
+        }
+
+        foreach ((long id, string title) in list)
+        {
+            if (await DeleteAsync(id) is { } error)
+            {
+                return $"case #{id}「{title}」：{error}";
+            }
+        }
+
+        await using (AppDb db = await dbFactory.CreateDbContextAsync())
+        {
+            // 记忆修订记录只存了站点编号、没有外键，手工删掉；记忆、整理记录、用户授权由外键级联删除。
+            await db.MemoryRevisions.Where(r => r.SiteId == siteId).ExecuteDeleteAsync();
+            try
+            {
+                await db.Sites.Where(s => s.Id == siteId).ExecuteDeleteAsync();
+            }
+            catch (DbException ex)
+            {
+                // 删 case 的同时有人在这个站点新开了排查，外键挡住了删除。
+                logger.LogWarning(ex, "删除站点 {SiteId} 失败", siteId);
+                return "删除期间站点下又有新的排查，请重试";
+            }
+        }
+
         return null;
     }
 
