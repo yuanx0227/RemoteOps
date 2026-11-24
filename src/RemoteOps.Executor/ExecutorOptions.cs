@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using RemoteOps.Protocol;
@@ -14,7 +16,30 @@ public sealed class ExecutorOptions
     public string SiteId { get; set; } = "";
 
     /// <summary>云端 WebSocket 地址。原型用 ws://，正式部署改成 wss://。</summary>
-    public string CloudUrl { get; set; } = "ws://127.0.0.1:5080/ws/executor";
+    public string CloudUrl { get; set; } = DefaultCloudUrl;
+
+    /// <summary>
+    /// 发布时写进 exe 的云端地址（dotnet publish -p:CloudUrl=...），自动生成的 executor.json 用它。
+    /// 发布时没指定就用本机开发地址。
+    /// </summary>
+    public static string DefaultCloudUrl { get; } =
+        typeof(ExecutorOptions).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => a.Key == "DefaultCloudUrl")?.Value is { Length: > 0 } url
+            ? url
+            : "ws://127.0.0.1:5080/ws/executor";
+
+    /// <summary>
+    /// 默认的 executor.json 全文：编译进 exe 的那份带注释的模板，cloudUrl 换成 <see cref="DefaultCloudUrl"/>。
+    /// </summary>
+    public static string DefaultConfigText()
+    {
+        using Stream stream = typeof(ExecutorOptions).Assembly.GetManifestResourceStream("executor.default.json")
+            ?? throw new InvalidOperationException("exe 里缺少默认配置模板");
+        using var reader = new StreamReader(stream);
+        string template = reader.ReadToEnd();
+        return Regex.Replace(template, "(\"cloudUrl\"\\s*:\\s*)\"[^\"]*\"",
+            m => m.Groups[1].Value + JsonSerializer.Serialize(DefaultCloudUrl), RegexOptions.None, TimeSpan.FromSeconds(1));
+    }
 
     /// <summary>
     /// 站点令牌。留空时执行器连上云端后进入待接入，管理员在 Web 端输入配对码接入后，
@@ -119,12 +144,27 @@ public sealed class ExecutorOptions
 
     public static ExecutorOptions Load(string path)
     {
-        if (!File.Exists(path))
+        string text;
+        if (File.Exists(path))
         {
-            throw new FileNotFoundException("找不到执行器配置文件", path);
+            text = File.ReadAllText(path);
+        }
+        else
+        {
+            // 现场只拷了 exe：用编译进 exe 的模板生成一份，以后在现场改它就行。写不进去也能按默认配置运行。
+            text = DefaultConfigText();
+            try
+            {
+                File.WriteAllText(path, text);
+                Log.Info($"没有找到 {path}，已按默认配置生成（云端地址 {DefaultCloudUrl}），需要时可在现场修改");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warn($"没有找到 {path}，生成默认配置失败，这次按默认配置运行：{ex.Message}");
+            }
         }
 
-        var options = JsonSerializer.Deserialize<ExecutorOptions>(File.ReadAllText(path), ProtocolJson.Options)
+        var options = JsonSerializer.Deserialize<ExecutorOptions>(text, ProtocolJson.Options)
             ?? throw new InvalidDataException("执行器配置文件为空");
         options.BaseDir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? AppContext.BaseDirectory;
         options.ConfigFile = Path.GetFullPath(path);

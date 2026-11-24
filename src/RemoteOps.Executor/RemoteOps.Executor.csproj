@@ -32,9 +32,19 @@
     <ProjectReference Include="..\RemoteOps.Protocol\RemoteOps.Protocol.csproj" />
   </ItemGroup>
 
+  <!--
+    发布包只有 exe：executor.json 作为模板编译进 exe，现场缺配置时自动生成；devices.json 没有时按空台账处理。
+    云端地址在发布时写进 exe：dotnet publish ... -p:CloudUrl=wss://云端地址/ws/executor
+    本机 dotnet run 和测试仍然用复制到输出目录的这两个文件。
+  -->
   <ItemGroup>
-    <None Update="executor.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="devices.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="executor.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <None Update="devices.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <EmbeddedResource Include="executor.json" LogicalName="executor.default.json" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(CloudUrl)' != ''">
+    <AssemblyMetadata Include="DefaultCloudUrl" Value="$(CloudUrl)" />
   </ItemGroup>
 
   <ItemGroup>

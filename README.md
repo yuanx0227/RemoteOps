@@ -97,14 +97,15 @@ dotnet test
 
 ## 接入一个真实站点
 
-1. **发布执行器**（所有站点用同一个发布包）：
+1. **发布执行器**（所有站点用同一个发布包），用 `-p:CloudUrl` 把云端地址写进程序：
 
    ```bash
-   dotnet publish src/RemoteOps.Executor -c Release -r linux-x64 --self-contained -o out/executor-linux
-   dotnet publish src/RemoteOps.Executor -c Release -r win-x64   --self-contained -o out/executor-win
+   dotnet publish src/RemoteOps.Executor -c Release -r linux-x64 --self-contained -p:CloudUrl=wss://云端地址/ws/executor -o out/executor-linux
+   dotnet publish src/RemoteOps.Executor -c Release -r win-x64   --self-contained -p:CloudUrl=wss://云端地址/ws/executor -o out/executor-win
    ```
 
-   发布结果是一个压缩过的单文件程序（Windows 约 40MB、Linux 约 53MB）加上 `executor.json`、`devices.json`，现场不需要装 .NET。没有用裁剪来进一步缩小，原因见 `RemoteOps.Executor.csproj` 里的注释。把发布包里 `executor.json` 的 `cloudUrl` 改成云端的实际地址，这一步所有站点只做一次。
+   发布结果只有一个压缩过的单文件程序（Windows 约 40MB、Linux 约 53MB），现场不需要装 .NET，也不用带配置文件：第一次运行时发现同目录没有 `executor.json`，会用编译进程序的模板自动生成一份（带注释，`cloudUrl` 就是发布时指定的地址），之后在现场改它即可；没有 `devices.json` 时按空台账处理。发布时没指定 `CloudUrl` 的话，生成的配置连的是本机开发地址 `ws://127.0.0.1:5080`。没有用裁剪来进一步缩小，原因见 `RemoteOps.Executor.csproj` 里的注释。
+   - **Windows Server 2012 R2 等老系统**：没装 Universal C Runtime 时，启动会报缺 `api-ms-win-crt-*.dll`。可以装 KB2999226（或 VC++ 2015 及以上运行库），也可以把 Windows SDK 里的 `Redist\ucrt\DLLs\x64\*.dll` 拷到 exe 同目录，不用安装任何东西。
 
 2. **在现场运行执行器，在 Web 端接入**（ADR-0014）：执行器窗口会显示一个 6 位配对码。管理员打开「站点管理」，在「待接入的执行器」里按主机名和 IP 找到它，点「接入」，输入配对码，选「新建站点」（填名称）或绑定到已有站点。云端把令牌下发给执行器，保存在同目录的 `identity.json`，执行器马上上线，以后启动不用再接入。不用再抄令牌、改 `siteId`；在 Web 端改站点标识也不影响现场（云端按令牌识别站点）。
    - 新建的站点接着填写站点概况；如果要让 agent 读源码，填写代码仓库（见下一节）。在「账号管理」里给运维分配这个站点。
