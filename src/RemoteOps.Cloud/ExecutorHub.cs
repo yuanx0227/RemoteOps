@@ -352,6 +352,14 @@ public sealed class ExecutorHub(CloudOptions options, IDbContextFactory<AppDb> d
         }
     }
 
+    /// <summary>请执行器中止一个正在执行的调用。执行器结束它以后照常回结果（状态 cancelled）。执行器不在线时返回 false。</summary>
+    public async Task<bool> CancelCallAsync(string siteId, string callId)
+    {
+        ExecutorConnection? connection = Get(siteId);
+        return connection is not null
+               && await TrySendAsync(connection.Channel, new Envelope { Type = MessageTypes.Cancel, CallId = callId }, CancellationToken.None);
+    }
+
     private static Envelope Failed(string message) =>
         new() { Type = MessageTypes.ToolResult, Status = ToolStatus.Error, Output = message };
 }

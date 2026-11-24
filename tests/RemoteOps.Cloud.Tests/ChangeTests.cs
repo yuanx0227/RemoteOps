@@ -34,6 +34,8 @@ public class ChangeTests
     [InlineData(ChangeStatus.Executed, "验证")]
     [InlineData(ChangeStatus.Denied, "不要重复提交")]
     [InlineData(ChangeStatus.Failed, "失败")]
+    [InlineData(ChangeStatus.Approved, "正在现场执行")]
+    [InlineData(ChangeStatus.Cancelled, "中止")]
     public void Notice_tells_agent_what_happened(string status, string expected)
     {
         var c = new ChangeRequest

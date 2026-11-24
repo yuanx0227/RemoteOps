@@ -51,32 +51,87 @@ public sealed class CaseService(
 
     public bool IsRunning(long caseId) => _running.ContainsKey(caseId);
 
-    /// <summary>
-    /// 提交一个问题，agent 在后台运行。同一个 case 同时只能有一轮在跑，返回 false 表示正在运行。
-    /// changeId：这一轮是变更执行后自动开的验证，question 是给 agent 的执行结果，界面上不显示成运维的提问。
-    /// </summary>
-    public async Task<bool> AskAsync(long caseId, int userId, string question, long? changeId = null)
+    /// <summary>提交一个问题，agent 在后台运行。同一个 case 同时只能有一轮在跑，返回 false 表示正在运行。</summary>
+    public async Task<bool> AskAsync(long caseId, int userId, string question)
     {
-        var cts = new CancellationTokenSource();
-        if (!_running.TryAdd(caseId, cts))
+        if (TryBeginTurn(caseId) is not { } cts)
         {
-            cts.Dispose();
             return false;
         }
 
         try
         {
-            await EmitAsync(caseId, CaseEventKind.User, new { text = question, userId, changeId });
+            await EmitAsync(caseId, CaseEventKind.User, new { text = question, userId });
         }
         catch
         {
-            _running.TryRemove(caseId, out _);
-            cts.Dispose();
+            AbandonTurn(caseId, cts);
             throw;
         }
 
         _ = Task.Run(() => RunTurnAsync(caseId, userId, question, cts));
         return true;
+    }
+
+    /// <summary>
+    /// 把执行完的变更结果交给 agent，自动开一轮让它验证（docs/adr/0010）。agent 正在回答时开不了，
+    /// 这一轮答完时会再调用这里（docs/adr/0015：执行期间可以追问，结果等追问答完再交）。返回是否开了新一轮。
+    /// 这一轮在界面上不显示成运维的提问（user 事件带 changeId）。
+    /// </summary>
+    public async Task<bool> ContinueWithChangeResultsAsync(long caseId)
+    {
+        if (TryBeginTurn(caseId) is not { } cts)
+        {
+            return false;
+        }
+
+        string question;
+        int userId;
+        try
+        {
+            bool open;
+            await using (AppDb db = await dbFactory.CreateDbContextAsync())
+            {
+                open = await db.Cases.AnyAsync(c => c.Id == caseId && c.Status == CaseStatus.Open);
+            }
+
+            List<ChangeRequest> results = open ? await changes.TakeResultsAsync(caseId, CancellationToken.None) : new();
+            if (results.Count == 0)
+            {
+                AbandonTurn(caseId, cts);
+                return false;
+            }
+
+            question = string.Join("\n\n", results.Select(ChangeStore.Notice));
+            userId = results[^1].DecidedById ?? 0;
+            await EmitAsync(caseId, CaseEventKind.User, new { text = question, userId, changeId = results[^1].Id });
+        }
+        catch
+        {
+            AbandonTurn(caseId, cts);
+            throw;
+        }
+
+        _ = Task.Run(() => RunTurnAsync(caseId, userId, question, cts));
+        return true;
+    }
+
+    private CancellationTokenSource? TryBeginTurn(long caseId)
+    {
+        var cts = new CancellationTokenSource();
+        if (_running.TryAdd(caseId, cts))
+        {
+            return cts;
+        }
+
+        cts.Dispose();
+        return null;
+    }
+
+    private void AbandonTurn(long caseId, CancellationTokenSource cts)
+    {
+        _running.TryRemove(new KeyValuePair<long, CancellationTokenSource>(caseId, cts));
+        cts.Dispose();
     }
 
     /// <summary>
@@ -173,7 +228,7 @@ public sealed class CaseService(
             return "agent 正在排查，请先停止再删除";
         }
 
-        return changeStatuses.Contains(ChangeStatus.Approved) ? "有变更正在现场执行，等结果出来再删除" : null;
+        return changeStatuses.Contains(ChangeStatus.Approved) ? "有变更正在现场执行，先中止或等结果出来再删除" : null;
     }
 
     /// <summary>
@@ -380,9 +435,27 @@ public sealed class CaseService(
                 logger.LogError(ex, "保存 case {CaseId} 的对话历史失败", caseId);
             }
 
+            bool stopped = cts.IsCancellationRequested;
             _running.TryRemove(caseId, out _);
             cts.Dispose();
             bus.Publish(caseId);
+
+            // 这一轮期间有变更执行完了（运维在执行期间追问），接着把结果交给 agent 验证。
+            // 运维点了停止（或结案）就不自动接着跑，结果留到下一次提问时再带上。
+            if (!stopped)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await ContinueWithChangeResultsAsync(caseId);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(ex, "case {CaseId} 交付变更执行结果失败", caseId);
+                    }
+                });
+            }
         }
     }
 

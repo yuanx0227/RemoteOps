@@ -290,6 +290,9 @@ public static class ChangeStatus
     /// <summary>执行器拒绝（前置条件不满足、超过频率上限、签名不对等）。</summary>
     public const string Denied = "denied";
 
+    /// <summary>执行中被运维中止（docs/adr/0015）。</summary>
+    public const string Cancelled = "cancelled";
+
     public const string Rejected = "rejected";
     public const string Expired = "expired";
 }

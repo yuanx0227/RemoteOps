@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using RemoteOps.Executor.Tools;
@@ -8,7 +9,7 @@ namespace RemoteOps.Executor;
 /// <summary>主动连接云端（只出站），断线后指数退避重连，接收工具调用并返回结果。</summary>
 public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registry)
 {
-    public const string Version = "0.4.0";
+    public const string Version = "0.5.0";
 
     public async Task RunAsync(CancellationToken ct)
     {
@@ -130,6 +131,7 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
         using var slots = new SemaphoreSlim(options.MaxConcurrentCalls);
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var running = new List<Task>();
+        var calls = new ConcurrentDictionary<string, CancellationTokenSource>();
         try
         {
             while (true)
@@ -145,7 +147,15 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
                 {
                     case MessageTypes.ToolCall:
                         running.RemoveAll(t => t.IsCompleted);
-                        running.Add(HandleCallAsync(channel, message, slots, sessionCts.Token));
+                        running.Add(HandleCallAsync(channel, message, slots, calls, sessionCts.Token));
+                        break;
+                    case MessageTypes.Cancel when message.CallId is not null:
+                        if (calls.TryGetValue(message.CallId, out CancellationTokenSource? callCts))
+                        {
+                            Log.Info($"运维中止了调用 {message.CallId}");
+                            callCts.Cancel();
+                        }
+
                         break;
                     case MessageTypes.Ping:
                         await channel.SendAsync(new Envelope { Type = MessageTypes.Pong }, sessionCts.Token);
@@ -214,15 +224,45 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
         }
     }
 
-    private async Task HandleCallAsync(WsChannel channel, Envelope call, SemaphoreSlim slots, CancellationToken ct)
+    /// <summary>
+    /// 执行一次调用。每次调用有自己的中止令牌，云端发来 cancel 时只结束这一个（docs/adr/0015）。
+    /// 变更（运维确认过的、可能跑很久的命令）不占只读调用的并发名额，免得一条长命令把 agent 的排查卡住；变更工具自己限制并发。
+    /// </summary>
+    private async Task HandleCallAsync(
+        WsChannel channel, Envelope call, SemaphoreSlim slots, ConcurrentDictionary<string, CancellationTokenSource> calls, CancellationToken ct)
     {
-        await slots.WaitAsync(ct);
+        using var callCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        bool registered = call.CallId is not null && calls.TryAdd(call.CallId, callCts);
+        bool slotted = !registry.IsChange(call.Tool);
         try
         {
-            Log.Info($"执行 {call.Tool} {call.Args?.ToJsonString(ProtocolJson.Options)}");
-            Envelope result = await registry.ExecuteAsync(call, ct);
-            Log.Info($"完成 {call.Tool}：{result.Status}，{result.DurationMs}ms，{result.Output?.Length ?? 0} 字符");
-            await channel.SendAsync(result, ct);
+            if (slotted)
+            {
+                await slots.WaitAsync(callCts.Token);
+            }
+
+            try
+            {
+                Log.Info($"执行 {call.Tool} {call.Args?.ToJsonString(ProtocolJson.Options)}");
+                Envelope result = await registry.ExecuteAsync(call, callCts.Token);
+                Log.Info($"完成 {call.Tool}：{result.Status}，{result.DurationMs}ms，{result.Output?.Length ?? 0} 字符");
+                await channel.SendAsync(result, ct);
+            }
+            finally
+            {
+                if (slotted)
+                {
+                    slots.Release();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // 还在排队就被中止了，没有开始执行。
+            await channel.SendAsync(new Envelope
+            {
+                Type = MessageTypes.ToolResult, CallId = call.CallId, Status = ToolStatus.Cancelled, Output = "已中止，没有开始执行。",
+            }, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -230,7 +270,10 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
         }
         finally
         {
-            slots.Release();
+            if (registered)
+            {
+                calls.TryRemove(new KeyValuePair<string, CancellationTokenSource>(call.CallId!, callCts));
+            }
         }
     }
 }

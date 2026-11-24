@@ -131,12 +131,16 @@ public sealed class ChangeStore(IDbContextFactory<AppDb> dbFactory, CaseEventWri
     /// <summary>
     /// 还没告诉 agent 的结果（被拒绝、过期、执行完但没能自动开一轮验证的），拼成一段说明放在下一轮问题的前面，并标记为已告知。
     /// </summary>
+    /// <remarks>
+    /// 运维确认后正在现场执行的变更也说一声（不标记，每轮都说），免得 agent 以为还在等确认、又提一遍（docs/adr/0015）。
+    /// </remarks>
     public async Task<string> TakeNoticesAsync(long caseId, CancellationToken ct)
     {
         await using AppDb db = await dbFactory.CreateDbContextAsync(ct);
         List<ChangeRequest> list = await db.ChangeRequests.Include(c => c.DecidedBy)
-            .Where(c => c.CaseId == caseId && !c.Notified
-                        && c.Status != ChangeStatus.Pending && c.Status != ChangeStatus.Approved)
+            .Where(c => c.CaseId == caseId
+                        && ((!c.Notified && c.Status != ChangeStatus.Pending && c.Status != ChangeStatus.Approved)
+                            || c.Status == ChangeStatus.Approved))
             .OrderBy(c => c.Id)
             .ToListAsync(ct);
         if (list.Count == 0)
@@ -144,13 +148,36 @@ public sealed class ChangeStore(IDbContextFactory<AppDb> dbFactory, CaseEventWri
             return "";
         }
 
-        foreach (ChangeRequest c in list)
+        foreach (ChangeRequest c in list.Where(c => c.Status != ChangeStatus.Approved))
         {
             c.Notified = true;
         }
 
         await db.SaveChangesAsync(ct);
         return string.Join("\n\n", list.Select(Notice)) + "\n\n";
+    }
+
+    /// <summary>
+    /// 执行完、要 agent 马上去验证的结果（执行成功、失败、现场拒绝）。
+    /// 中止的不在内：运维中止多半是要自己接着说，等下一次提问时再告诉 agent（docs/adr/0015）。
+    /// </summary>
+    public static readonly string[] ResultStatuses = [ChangeStatus.Executed, ChangeStatus.Failed, ChangeStatus.Denied];
+
+    /// <summary>取出还没告诉 agent 的执行结果并标记为已告知。调用方要先拿到这个 case 的运行权（见 CaseService），免得同一个结果被两轮带上。</summary>
+    public async Task<List<ChangeRequest>> TakeResultsAsync(long caseId, CancellationToken ct)
+    {
+        await using AppDb db = await dbFactory.CreateDbContextAsync(ct);
+        List<ChangeRequest> list = await db.ChangeRequests.Include(c => c.DecidedBy)
+            .Where(c => c.CaseId == caseId && !c.Notified && ResultStatuses.Contains(c.Status))
+            .OrderBy(c => c.Id)
+            .ToListAsync(ct);
+        foreach (ChangeRequest c in list)
+        {
+            c.Notified = true;
+        }
+
+        await db.SaveChangesAsync(ct);
+        return list;
     }
 
     /// <summary>给 agent 看的结果说明。</summary>
@@ -166,6 +193,10 @@ public sealed class ChangeStore(IDbContextFactory<AppDb> dbFactory, CaseEventWri
                                      "请用只读工具验证问题是否已经解决（服务状态、日志、数据是否恢复），用一两句话告诉运维结果；没有恢复就继续排查。",
             ChangeStatus.Denied => $"[系统消息] {by} 确认了{what}，但现场执行器拒绝执行：\n{c.Output}\n" +
                                    "请根据原因告诉运维接下来怎么办，不要重复提交同样的变更。",
+            ChangeStatus.Approved => $"[系统消息] {by} 已确认{what}，正在现场执行，结果出来后会告诉你。" +
+                                     "不要重复提交它；需要它的结果才能下结论时，告诉运维等它执行完。",
+            ChangeStatus.Cancelled => $"[系统消息] {what}执行到一半被中止了，没有执行完：\n{c.Output}\n" +
+                                      "它可能只做了一部分。如果它会改动现场，先用只读工具确认现场当前的状态；运维没要求就不要重新提交。",
             _ => $"[系统消息] {by} 确认了{what}，但执行失败：\n{c.Output}\n请分析失败原因，告诉运维接下来怎么办。",
         };
     }
@@ -239,7 +270,10 @@ public sealed class ChangeStore(IDbContextFactory<AppDb> dbFactory, CaseEventWri
     }
 }
 
-/// <summary>运维确认变更后：下发、记录结果，再开一轮让 agent 验证（docs/adr/0010）。</summary>
+/// <summary>
+/// 运维确认变更后：下发、记录结果，再开一轮让 agent 验证（docs/adr/0010）。
+/// 执行期间可以追问、可以确认别的变更（同时执行），也可以中止（docs/adr/0015）。
+/// </summary>
 public sealed class ChangeService(
     IDbContextFactory<AppDb> dbFactory,
     ExecutorHub hub,
@@ -248,19 +282,29 @@ public sealed class ChangeService(
     CaseService cases,
     ILogger<ChangeService> logger)
 {
-    private readonly ConcurrentDictionary<long, byte> _executing = new();
+    /// <summary>发出中止后等执行器回结果的时间。旧版执行器不认中止、或者消息丢了时，到时间就不再等，按已中止记录。</summary>
+    public static readonly TimeSpan CancelGrace = TimeSpan.FromSeconds(10);
 
-    /// <summary>这个 case 是否有变更正在执行。执行期间不能追问，免得 agent 在结果出来之前又做别的判断。</summary>
-    public bool IsExecuting(long caseId) => _executing.ContainsKey(caseId);
+    private sealed class Execution(long caseId, string siteId, string callId)
+    {
+        public long CaseId { get; } = caseId;
+        public string SiteId { get; } = siteId;
+        public string CallId { get; } = callId;
+        public CancellationTokenSource Cts { get; } = new();
+
+        /// <summary>中止的人；没人中止时为 null。</summary>
+        public string? CancelledBy;
+    }
+
+    /// <summary>正在执行的变更，按变更请求 ID。</summary>
+    private readonly ConcurrentDictionary<long, Execution> _executing = new();
+
+    /// <summary>这个 case 是否有变更正在执行。执行期间不能结案，否则执行结果没地方交代。</summary>
+    public bool IsExecuting(long caseId) => _executing.Values.Any(e => e.CaseId == caseId);
 
     /// <summary>确认并开始执行。返回 null 表示已开始执行，否则返回不能执行的原因。调用方负责检查站点权限。</summary>
     public async Task<string?> ApproveAsync(long caseId, long id, User approver)
     {
-        if (cases.IsRunning(caseId))
-        {
-            return "agent 正在排查，请等它答完再确认。";
-        }
-
         await store.ExpireStaleAsync(CancellationToken.None);
         ChangeRequest? request;
         Site? site;
@@ -297,12 +341,13 @@ public sealed class ChangeService(
             return "这个站点的执行器不允许这个变更（executor.json 里 allowChanges 或 allowShell 是 false），不能执行。";
         }
 
-        if (!_executing.TryAdd(caseId, 0))
+        var execution = new Execution(caseId, site.SiteId, ExecutorHub.NewCallId());
+        if (!_executing.TryAdd(id, execution))
         {
-            return "这个 case 里已经有一个变更正在执行。";
+            execution.Cts.Dispose();
+            return "这个变更请求已经处理过了。";
         }
 
-        string callId = ExecutorHub.NewCallId();
         try
         {
             await using AppDb db = await dbFactory.CreateDbContextAsync();
@@ -312,42 +357,86 @@ public sealed class ChangeService(
                     .SetProperty(c => c.Status, ChangeStatus.Approved)
                     .SetProperty(c => c.DecidedById, approver.Id)
                     .SetProperty(c => c.DecidedAt, now)
-                    .SetProperty(c => c.CallId, callId));
+                    .SetProperty(c => c.CallId, execution.CallId));
             if (changed == 0)
             {
-                _executing.TryRemove(caseId, out _);
+                Forget(id, execution);
                 return "这个变更请求已经处理过了。";
             }
         }
         catch
         {
-            _executing.TryRemove(caseId, out _);
+            Forget(id, execution);
             throw;
         }
 
         await store.EmitLatestAsync(id);
         logger.LogInformation("{User} 确认了变更 #{Id}：站点 {Site} {Tool} {Args}", approver.Username, id, site.SiteId, request.Tool, request.Args);
-        _ = Task.Run(() => ExecuteAsync(request, site, callId, approver));
+        _ = Task.Run(() => ExecuteAsync(request, execution, approver));
         return null;
     }
 
-    private async Task ExecuteAsync(ChangeRequest request, Site site, string callId, User approver)
+    /// <summary>
+    /// 中止一个正在执行的变更：请执行器结束它（连同子进程），结果照常记录并显示。返回 null 表示已发出中止，否则返回原因。
+    /// 调用方负责检查站点权限；能确认的人都能中止。
+    /// </summary>
+    public async Task<string?> CancelAsync(long caseId, long id, User by)
+    {
+        if (!_executing.TryGetValue(id, out Execution? execution) || execution.CaseId != caseId)
+        {
+            return "这个变更已经执行完了。";
+        }
+
+        if (Interlocked.CompareExchange(ref execution.CancelledBy, by.DisplayName, null) is not null)
+        {
+            return null; // 已经在中止了
+        }
+
+        logger.LogInformation("{User} 中止了变更 #{Id}（调用 {CallId}）", by.Username, id, execution.CallId);
+        bool sent = await hub.CancelCallAsync(execution.SiteId, execution.CallId);
+        // 执行器正常会马上回结果；不在线、或者是不认中止的旧版本时，过一会儿就不再等了。
+        try
+        {
+            execution.Cts.CancelAfter(sent ? CancelGrace : TimeSpan.Zero);
+        }
+        catch (ObjectDisposedException)
+        {
+            // 恰好执行完了。
+        }
+
+        return null;
+    }
+
+    private void Forget(long id, Execution execution)
+    {
+        _executing.TryRemove(new KeyValuePair<long, Execution>(id, execution));
+        execution.Cts.Dispose();
+    }
+
+    private async Task ExecuteAsync(ChangeRequest request, Execution execution, User approver)
     {
         string status;
         string output;
         try
         {
             var args = (JsonObject)JsonNode.Parse(request.Args)!;
-            var approval = new Approval { CallId = callId, Tool = request.Tool, CaseId = request.CaseId, By = approver.Username, At = DateTimeOffset.UtcNow };
+            var approval = new Approval { CallId = execution.CallId, Tool = request.Tool, CaseId = request.CaseId, By = approver.Username, At = DateTimeOffset.UtcNow };
             Envelope result = await hub.CallToolAsync(
-                site.SiteId, callId, request.Tool, args, approval, TimeSpan.FromSeconds(options.ChangeToolTimeoutSeconds), CancellationToken.None);
+                execution.SiteId, execution.CallId, request.Tool, args, approval,
+                TimeSpan.FromSeconds(options.ChangeToolTimeoutSeconds), execution.Cts.Token);
             status = result.Status switch
             {
                 ToolStatus.Ok => ChangeStatus.Executed,
                 ToolStatus.Denied => ChangeStatus.Denied,
+                ToolStatus.Cancelled => ChangeStatus.Cancelled,
                 _ => ChangeStatus.Failed,
             };
             output = result.Output ?? "";
+        }
+        catch (OperationCanceledException) when (execution.Cts.IsCancellationRequested)
+        {
+            status = ChangeStatus.Cancelled;
+            output = $"执行器没有在 {CancelGrace.TotalSeconds:F0} 秒内确认中止（可能不在线，或者是不支持中止的旧版本），命令可能仍在现场执行，请到现场确认。";
         }
         catch (Exception ex)
         {
@@ -356,17 +445,20 @@ public sealed class ChangeService(
             output = "云端出错：" + ex.Message;
         }
 
+        if (status == ChangeStatus.Cancelled)
+        {
+            output = $"{execution.CancelledBy ?? "运维"} 中止了执行。\n{output}";
+        }
+
         try
         {
             await using (AppDb db = await dbFactory.CreateDbContextAsync())
             {
                 DateTime now = DateTime.UtcNow;
-                // 先标记为已告知，免得下面开的那一轮又把它当成未告知的结果重复带上。
                 await db.ChangeRequests.Where(c => c.Id == request.Id).ExecuteUpdateAsync(s => s
                     .SetProperty(c => c.Status, status)
                     .SetProperty(c => c.Output, output)
-                    .SetProperty(c => c.FinishedAt, now)
-                    .SetProperty(c => c.Notified, true));
+                    .SetProperty(c => c.FinishedAt, now));
             }
 
             logger.LogInformation("变更 #{Id} 执行结果：{Status}", request.Id, status);
@@ -374,30 +466,17 @@ public sealed class ChangeService(
         }
         finally
         {
-            _executing.TryRemove(request.CaseId, out _);
+            Forget(request.Id, execution);
         }
 
-        // 把结果交给 agent 验证。agent 恰好在跑（运维刚好追问了）时开不了新一轮，就留到下一次提问时告诉它。
-        ChangeRequest done;
-        await using (AppDb db = await dbFactory.CreateDbContextAsync())
-        {
-            done = await db.ChangeRequests.AsNoTracking().Include(c => c.DecidedBy).FirstAsync(c => c.Id == request.Id);
-        }
-
-        bool started = false;
+        // 把结果交给 agent 验证。agent 正在回答（运维在执行期间追问了）时，等它这一轮答完再交（见 CaseService）。
         try
         {
-            started = await cases.AskAsync(request.CaseId, approver.Id, ChangeStore.Notice(done), changeId: request.Id);
+            await cases.ContinueWithChangeResultsAsync(request.CaseId);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "变更 #{Id} 执行后开始验证失败", request.Id);
-        }
-
-        if (!started)
-        {
-            await using AppDb db = await dbFactory.CreateDbContextAsync();
-            await db.ChangeRequests.Where(c => c.Id == request.Id).ExecuteUpdateAsync(s => s.SetProperty(c => c.Notified, false));
         }
     }
 }

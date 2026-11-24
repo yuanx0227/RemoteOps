@@ -83,6 +83,9 @@ public static class MessageTypes
     public const string HelloAck = "hello_ack";
     public const string ToolCall = "tool_call";
     public const string ToolResult = "tool_result";
+
+    /// <summary>运维中止一个正在执行的调用（云端 → 执行器，带 CallId）。执行器结束它，照常回一个 cancelled 的结果。</summary>
+    public const string Cancel = "cancel";
     public const string Ping = "ping";
     public const string Pong = "pong";
     public const string Error = "error";
@@ -105,6 +108,9 @@ public static class ToolStatus
     public const string Ok = "ok";
     public const string Error = "error";
     public const string Denied = "denied";
+
+    /// <summary>运维中止了这次调用。</summary>
+    public const string Cancelled = "cancelled";
 }
 
 public static class ProtocolJson

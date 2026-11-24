@@ -107,8 +107,11 @@ public sealed class RunCommandTool : ToolBase
 {
     public const int MaxCommandChars = 4000;
 
+    /// <summary>同时执行的命令上限（docs/adr/0015）：允许并行（例如同时 ping 两个地址），但不能无限多。</summary>
+    public const int MaxConcurrent = 3;
+
     private readonly CommandRunner _runner;
-    private readonly SemaphoreSlim _busy = new(1, 1);
+    private readonly SemaphoreSlim _busy = new(MaxConcurrent, MaxConcurrent);
 
     public RunCommandTool(ExecutorContext ctx)
         : base(
@@ -145,7 +148,7 @@ public sealed class RunCommandTool : ToolBase
 
         if (!await _busy.WaitAsync(0, ct))
         {
-            throw new ToolDeniedException("另一条命令正在执行，请稍后再试。");
+            throw new ToolDeniedException($"已经有 {MaxConcurrent} 条命令正在执行，请等其中一条结束或中止后再试。");
         }
 
         try

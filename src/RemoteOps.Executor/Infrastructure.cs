@@ -88,6 +88,13 @@ public sealed record CommandResult(int ExitCode, string StdOut, string StdErr, b
     }
 }
 
+/// <summary>命令被中止（运维中止或连接断开），进程已结束。带着中止前已经输出的内容。</summary>
+public sealed class CommandCancelledException(CommandResult partial, CancellationToken ct)
+    : OperationCanceledException("命令已中止", ct)
+{
+    public CommandResult Partial { get; } = partial;
+}
+
 /// <summary>
 /// 执行固定的系统命令。参数通过 ArgumentList 传递，不经过 shell 拼接，避免命令注入。
 /// </summary>
@@ -128,17 +135,19 @@ public sealed class CommandRunner(TimeSpan timeout)
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
-        Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync(cts.Token);
-        Task<string> stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
+        // 读输出不跟着中止：结束进程后管道会关闭，再给几秒把已经输出的内容读完，中止、超时时也能带回部分输出。
+        using var readCts = new CancellationTokenSource(timeout + DrainTime);
+        Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync(readCts.Token);
+        Task<string> stderrTask = process.StandardError.ReadToEndAsync(readCts.Token);
 
-        bool timedOut = false;
+        bool killed = false;
         try
         {
             await process.WaitForExitAsync(cts.Token);
         }
         catch (OperationCanceledException)
         {
-            timedOut = true;
+            killed = true;
             try
             {
                 process.Kill(entireProcessTree: true);
@@ -148,16 +157,21 @@ public sealed class CommandRunner(TimeSpan timeout)
                 // 进程可能已经退出。
             }
 
-            if (ct.IsCancellationRequested)
-            {
-                throw;
-            }
+            readCts.CancelAfter(DrainTime);
         }
 
         string stdout = await SafeRead(stdoutTask);
         string stderr = await SafeRead(stderrTask);
-        return new CommandResult(timedOut ? -1 : process.ExitCode, stdout, stderr, timedOut);
+        if (killed && ct.IsCancellationRequested)
+        {
+            throw new CommandCancelledException(new CommandResult(-1, stdout, stderr, false), ct);
+        }
+
+        return new CommandResult(killed ? -1 : process.ExitCode, stdout, stderr, killed);
     }
+
+    /// <summary>结束进程后等管道读完的时间。</summary>
+    private static readonly TimeSpan DrainTime = TimeSpan.FromSeconds(3);
 
     /// <summary>用 Windows PowerShell 执行一段固定脚本，输出强制为 UTF-8。</summary>
     public Task<CommandResult> PowerShellAsync(string script, CancellationToken ct) =>

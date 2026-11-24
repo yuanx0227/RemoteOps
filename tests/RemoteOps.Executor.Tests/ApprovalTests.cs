@@ -145,6 +145,43 @@ public sealed class ApprovalTests : IDisposable
         Assert.Contains("命令执行失败", result.Output);
     }
 
+    [Fact]
+    public async Task Run_command_can_be_cancelled_and_keeps_partial_output()
+    {
+        // 运维中止（docs/adr/0015）：进程连同子进程立刻结束，结果是 cancelled，并带回中止前已经输出的内容。
+        string command = OperatingSystem.IsWindows()
+            ? "Write-Output 'step-1-done'; [Console]::Out.Flush(); Start-Sleep -Seconds 60"
+            : "echo step-1-done; sleep 60";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Envelope result = await Real().ExecuteAsync(
+            ApprovedCall(new JsonObject { ["command"] = command, ["reason"] = "x" }, "run_command"), cts.Token);
+        Assert.Equal(ToolStatus.Cancelled, result.Status);
+        Assert.Contains("已中止", result.Output);
+        Assert.Contains("step-1-done", result.Output);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"中止后应很快返回，实际用了 {watch.Elapsed}");
+    }
+
+    [Fact]
+    public async Task Run_command_allows_a_few_commands_at_once()
+    {
+        // 同时 ping 两个地址这种场景：几条命令可以一起跑，超过上限才拒绝。
+        string command = OperatingSystem.IsWindows() ? "Start-Sleep -Seconds 60" : "sleep 60";
+        ToolRegistry registry = Real();
+        using var cts = new CancellationTokenSource();
+        Task<Envelope>[] running = Enumerable.Range(0, RunCommandTool.MaxConcurrent)
+            .Select(_ => registry.ExecuteAsync(ApprovedCall(new JsonObject { ["command"] = command, ["reason"] = "x" }, "run_command"), cts.Token))
+            .ToArray();
+        await Task.Delay(500);
+        Assert.All(running, t => Assert.False(t.IsCompleted));
+
+        Envelope extra = await registry.ExecuteAsync(ApprovedCall(new JsonObject { ["command"] = command, ["reason"] = "x" }, "run_command"), default);
+        Assert.Equal(ToolStatus.Denied, extra.Status);
+
+        cts.Cancel();
+        Assert.All(await Task.WhenAll(running), r => Assert.Equal(ToolStatus.Cancelled, r.Status));
+    }
+
     [Theory]
     [InlineData("-Hroot@host", "restart")]
     [InlineData("nginx'; Stop-Computer; '", "restart")]

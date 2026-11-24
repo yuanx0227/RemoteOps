@@ -67,6 +67,7 @@ public static class Api
         user.MapDelete("/cases/{id:long}", DeleteCase);
         user.MapPost("/cases/{id:long}/changes/{changeId:long}/approve", ApproveChange);
         user.MapPost("/cases/{id:long}/changes/{changeId:long}/reject", RejectChange);
+        user.MapPost("/cases/{id:long}/changes/{changeId:long}/cancel", CancelChange);
         user.MapGet("/cases/{id:long}/stream", StreamCase);
         user.MapGet("/evaluation", Evaluation);
         user.MapGet("/evaluation.csv", EvaluationCsv);
@@ -767,7 +768,7 @@ public static class Api
 
     private static object EventDto(CaseEvent e) => new { e.Id, e.Time, e.Kind, data = JsonNode.Parse(e.Data) };
 
-    private static async Task<IResult> PostMessage(long id, MessageRequest req, ClaimsPrincipal p, AppDb db, CaseService cases, ChangeService changes)
+    private static async Task<IResult> PostMessage(long id, MessageRequest req, ClaimsPrincipal p, AppDb db, CaseService cases)
     {
         CurrentUser me = CurrentUser.From(p);
         Case? c = await FindCaseAsync(db, me, id);
@@ -784,11 +785,6 @@ public static class Api
         if (string.IsNullOrWhiteSpace(req.Text))
         {
             return Results.BadRequest(new { message = "内容不能为空" });
-        }
-
-        if (changes.IsExecuting(id))
-        {
-            return Results.Conflict(new { message = "变更正在执行，等结果出来再追问" });
         }
 
         if (!await cases.AskAsync(id, me.Id, req.Text.Trim()))
@@ -833,7 +829,7 @@ public static class Api
 
         if (changes.IsExecuting(id))
         {
-            return Results.BadRequest(new { message = "变更正在执行，等结果出来再结案" });
+            return Results.BadRequest(new { message = "有变更正在执行，先中止或等结果出来再结案" });
         }
 
         if (!CaseRating.All.Contains(req.Rating))
@@ -914,6 +910,20 @@ public static class Api
         }
 
         string? error = await store.RejectAsync(id, changeId, me.Id);
+        return error is null ? Results.Ok() : Results.BadRequest(new { message = error });
+    }
+
+    private static async Task<IResult> CancelChange(long id, long changeId, ClaimsPrincipal p, AppDb db, ChangeService changes)
+    {
+        CurrentUser me = CurrentUser.From(p);
+        if (await FindCaseAsync(db, me, id) is null)
+        {
+            return Results.NotFound();
+        }
+
+        // 和确认一样，能访问这个站点的运维都可以中止（docs/adr/0015）。
+        User u = await db.Users.AsNoTracking().FirstAsync(x => x.Id == me.Id);
+        string? error = await changes.CancelAsync(id, changeId, u);
         return error is null ? Results.Ok() : Results.BadRequest(new { message = error });
     }
 

@@ -82,7 +82,7 @@
                   <div v-if="!t.answer && !t.error && !isLive(i)" class="muted">（本轮没有给出结论）</div>
 
                   <ChangeCard v-for="cid in t.changes" :key="cid" :change="changeLatest[cid]" :case-id="props.id"
-                    :site-name="kase.site.name" :case-open="kase.status === 'open'" :running="running" />
+                    :site-name="kase.site.name" :case-open="kase.status === 'open'" />
 
                   <MemoryNote v-for="m in t.memories" :key="m.id" :text="m.data.output" />
 

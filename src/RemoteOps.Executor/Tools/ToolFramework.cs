@@ -151,6 +151,10 @@ public sealed class ToolRegistry
 
     public List<ToolDefinition> Definitions => _tools.Values.Select(t => t.Definition).ToList();
 
+    /// <summary>是不是变更类工具。变更不占只读调用的并发名额，各自限制并发（见 ExecutorClient）。</summary>
+    public bool IsChange(string? tool) =>
+        tool is not null && _tools.TryGetValue(tool, out ITool? t) && t.Definition.Risk != RiskLevel.ReadOnly;
+
     public async Task<Envelope> ExecuteAsync(Envelope call, CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();
@@ -185,7 +189,19 @@ public sealed class ToolRegistry
                 status = ToolStatus.Error;
                 output = ex.Message;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
+            {
+                // 运维中止（或连接断开）。命令已经结束，带回中止前的输出，方便判断做到了哪一步。
+                status = ToolStatus.Cancelled;
+                output = "已中止，进程已结束。";
+                if (ex is CommandCancelledException { Partial: var partial }
+                    && (partial.StdOut.Trim().Length > 0 || partial.StdErr.Trim().Length > 0))
+                {
+                    output += "中止前的输出：\n" + partial.StdOut.TrimEnd()
+                              + (partial.StdErr.Trim().Length > 0 ? "\n[stderr] " + partial.StdErr.TrimEnd() : "");
+                }
+            }
+            catch (Exception ex)
             {
                 status = ToolStatus.Error;
                 output = $"{ex.GetType().Name}: {ex.Message}";

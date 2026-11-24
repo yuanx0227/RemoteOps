@@ -28,13 +28,20 @@
 
   <!-- 已处理：收成一行，可以展开看理由和现场返回 -->
   <div v-else class="approval-done" :class="change.status">
-    <button type="button" class="done-row" :aria-expanded="open" @click="open = !open">
-      <el-icon class="done-icon" :class="{ 'is-loading': change.status === 'approved' }"><component :is="state.icon" /></el-icon>
-      <span class="done-state">{{ state.text }}</span>
-      <span class="done-action">{{ action.verb }} <code v-if="action.target">{{ oneLine(action.target) }}</code></span>
-      <span class="done-meta">{{ meta }}</span>
-      <el-icon class="chevron" :class="{ open }"><ArrowRight /></el-icon>
-    </button>
+    <div class="done-head">
+      <button type="button" class="done-row" :aria-expanded="open" @click="open = !open">
+        <el-icon class="done-icon" :class="{ 'is-loading': change.status === 'approved' }"><component :is="state.icon" /></el-icon>
+        <span class="done-state">{{ state.text }}</span>
+        <span class="done-action">{{ action.verb }} <code v-if="action.target">{{ oneLine(action.target) }}</code></span>
+        <span class="done-meta">{{ meta }}</span>
+        <el-icon class="chevron" :class="{ open }"><ArrowRight /></el-icon>
+      </button>
+      <!-- 执行中可以中止：命令写错了、跑太久，或者不想等了（docs/adr/0015） -->
+      <button v-if="change.status === 'approved'" type="button" class="stop-btn" :disabled="!!busy" title="中止执行" @click="cancelRun">
+        <el-icon v-if="busy === 'cancel'" class="is-loading"><Loading /></el-icon>
+        <span>{{ busy === 'cancel' ? '中止中' : '中止' }}</span>
+      </button>
+    </div>
     <div v-if="open" class="done-detail">
       <template v-if="action.block">
         <div class="detail-label">命令</div>
@@ -52,8 +59,8 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import { ArrowRight, CircleCheck, CircleClose, Clock, Loading, Remove, WarningFilled } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { ArrowRight, CircleCheck, CircleClose, Clock, Loading, Remove, VideoPause, WarningFilled } from '@element-plus/icons-vue'
 import { api } from '../api'
 
 const props = defineProps({
@@ -61,7 +68,6 @@ const props = defineProps({
   caseId: { type: [String, Number], required: true },
   siteName: { type: String, default: '' },
   caseOpen: Boolean,
-  running: Boolean,
 })
 
 const busy = ref('')
@@ -75,6 +81,7 @@ const states = {
   denied: { text: '现场拒绝', icon: WarningFilled },
   rejected: { text: '已拒绝', icon: CircleClose },
   expired: { text: '已过期', icon: Clock },
+  cancelled: { text: '已中止', icon: VideoPause },
 }
 
 /** 「重启服务」+「MSSQLSERVER」：动作和对象分开显示，对象用等宽字体。 */
@@ -92,7 +99,6 @@ const state = computed(() => states[props.change.status] || { text: props.change
 
 const blocked = computed(() => {
   if (!props.caseOpen) return 'case 已结案'
-  if (props.running) return 'agent 回答完后可以确认'
   return ''
 })
 
@@ -108,6 +114,18 @@ const meta = computed(() => {
   const hm = time ? new Date(time).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' }) : ''
   return [c.decidedBy, hm].filter(Boolean).join(' · ')
 })
+
+/** 中止正在执行的变更。命令会被立刻结束（连同它拉起的子进程），可能只做了一半，所以先确认。 */
+async function cancelRun() {
+  try {
+    await ElMessageBox.confirm('命令会被立刻结束，可能只执行了一部分。确定中止？', '中止执行', {
+      confirmButtonText: '中止', cancelButtonText: '继续执行', type: 'warning',
+    })
+  } catch {
+    return
+  }
+  await act('cancel')
+}
 
 async function act(kind) {
   busy.value = kind
@@ -243,6 +261,37 @@ async function act(kind) {
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
+}
+.done-head {
+  display: flex;
+  align-items: center;
+}
+.done-head .done-row {
+  flex: 1;
+  min-width: 0;
+}
+.stop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 26px;
+  margin-right: 10px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--el-color-danger);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.stop-btn:not(:disabled):hover {
+  background: color-mix(in srgb, var(--el-color-danger) 10%, transparent);
+}
+.stop-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .done-row {
   display: flex;
