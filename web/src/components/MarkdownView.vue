@@ -23,8 +23,8 @@ async function onClick(e) {
 <style>
 .markdown {
   line-height: 1.75;
-  font-size: 15px;
-  color: var(--text);
+  font-size: var(--fs-body);
+  color: var(--text-body);
   word-break: break-word;
 }
 .markdown > :first-child {
@@ -39,26 +39,34 @@ async function onClick(e) {
 .markdown blockquote,
 .markdown .md-table,
 .markdown .md-code {
-  margin: 0 0 12px;
+  margin: 0 0 14px;
+}
+.markdown strong {
+  font-weight: 600;
+  color: var(--text-strong);
 }
 .markdown h1,
 .markdown h2,
 .markdown h3,
 .markdown h4 {
-  margin: 20px 0 10px;
+  margin: 24px 0 8px;
   line-height: 1.4;
   font-weight: 600;
+  color: var(--text-strong);
 }
 .markdown h1 { font-size: 20px; }
 .markdown h2 { font-size: 18px; }
-.markdown h3 { font-size: 16px; }
-.markdown h4 { font-size: 15px; }
+.markdown h3 { font-size: 17px; }
+.markdown h4 { font-size: 16px; }
 .markdown ul,
 .markdown ol {
   padding-left: 24px;
 }
 .markdown li {
-  margin: 4px 0;
+  margin: 6px 0;
+}
+.markdown li::marker {
+  color: var(--text-muted);
 }
 .markdown li > p {
   margin: 0;
@@ -80,11 +88,13 @@ async function onClick(e) {
   border-top: 1px solid var(--border);
   margin: 16px 0;
 }
+/* 行内代码：底色很浅、内边距小，夹在中文句子里不至于把一句话切碎。 */
 .markdown :not(pre) > code {
   font-family: var(--mono);
-  font-size: 0.88em;
+  font-size: 0.875em;
   background: var(--code-inline-bg);
-  padding: 2px 6px;
+  padding: 0.1em 0.35em;
+  margin: 0 0.1em;
   border-radius: 4px;
 }
 .markdown .md-table {
@@ -117,7 +127,7 @@ async function onClick(e) {
   justify-content: space-between;
   align-items: center;
   padding: 4px 8px 4px 12px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   background: var(--surface-muted);
   border-bottom: 1px solid var(--border);
@@ -127,7 +137,7 @@ async function onClick(e) {
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 12px;
+  font-size: 13px;
   padding: 2px 6px;
   border-radius: 4px;
 }

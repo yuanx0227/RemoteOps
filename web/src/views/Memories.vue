@@ -283,7 +283,7 @@ onMounted(async () => {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 8px;
-  font-size: 12px;
+  font-size: 13px;
 }
 .rev-head {
   margin-bottom: 4px;
@@ -292,7 +292,7 @@ onMounted(async () => {
   margin-top: 4px;
 }
 .reason {
-  font-size: 12px;
+  font-size: 13px;
   margin-bottom: 4px;
 }
 .action-tag {
@@ -313,7 +313,7 @@ onMounted(async () => {
   flex-wrap: wrap;
   gap: 4px 6px;
   margin-top: 4px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 .scope-tag {

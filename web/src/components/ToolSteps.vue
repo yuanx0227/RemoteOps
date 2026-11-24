@@ -2,7 +2,6 @@
   <div class="steps" :class="{ expanded }">
     <button class="steps-head" type="button" @click="expanded = !expanded">
       <span v-if="running" class="spinner" />
-      <el-icon v-else class="head-icon"><Finished /></el-icon>
       <span class="head-text">{{ headText }}<span v-if="toolNames" class="head-tools">：{{ toolNames }}</span></span>
       <span v-if="!running && steps.length" class="head-time">{{ formatMs(totalMs) }}</span>
       <el-icon class="chevron"><ArrowRight /></el-icon>
@@ -45,7 +44,7 @@
 
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
-import { ArrowRight, Finished } from '@element-plus/icons-vue'
+import { ArrowRight } from '@element-plus/icons-vue'
 import { toolLabels } from '../caseStore'
 
 const props = defineProps({
@@ -106,7 +105,7 @@ function formatMs(ms) {
 
 <style scoped>
 .steps {
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 .steps-head {
   display: flex;
@@ -118,16 +117,13 @@ function formatMs(ms) {
   border-radius: 8px;
   background: transparent;
   font: inherit;
-  font-size: 13px;
-  color: var(--text-secondary);
+  font-size: var(--fs-ui);
+  color: var(--text-muted);
   cursor: pointer;
   text-align: left;
 }
 .steps-head:hover {
   color: var(--text);
-}
-.head-icon {
-  color: var(--text-muted);
 }
 .head-text {
   min-width: 0;
@@ -223,11 +219,10 @@ function formatMs(ms) {
 }
 .step-name {
   white-space: nowrap;
-  font-weight: 500;
 }
 .step-tool {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -239,7 +234,7 @@ function formatMs(ms) {
   white-space: nowrap;
   color: var(--text-muted);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
 }
 .step-right {
   display: flex;
@@ -248,10 +243,10 @@ function formatMs(ms) {
   flex-shrink: 0;
 }
 .badge {
-  font-size: 11px;
-  padding: 1px 6px;
+  font-size: 13px;
+  padding: 0 6px;
   border-radius: 4px;
-  line-height: 18px;
+  line-height: 20px;
 }
 .badge.site {
   background: var(--surface-muted);
@@ -266,7 +261,7 @@ function formatMs(ms) {
   color: var(--el-color-danger);
 }
 .duration {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   min-width: 42px;
   text-align: right;
@@ -282,7 +277,7 @@ function formatMs(ms) {
   padding: 4px 0 8px;
 }
 .detail-label {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   margin: 6px 0 4px;
 }

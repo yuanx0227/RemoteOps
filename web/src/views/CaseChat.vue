@@ -46,11 +46,7 @@
       <div ref="scroller" class="scroller scroll-thin" @scroll="onScroll">
         <div class="thread">
           <template v-for="(t, i) in turns" :key="t.id">
-            <div v-if="t.learned" class="memory-note">
-              <el-icon><Collection /></el-icon>
-              <span>根据真实根因记住了：{{ t.learned.data.content }}</span>
-              <router-link to="/memories" class="memory-link">管理记忆</router-link>
-            </div>
+            <MemoryNote v-if="t.learned" head="根据真实根因记住了一条经验" :body="t.learned.data.content" />
 
             <div v-else-if="t.closed" class="closed-card">
               <div class="closed-head">
@@ -60,7 +56,7 @@
                   {{ ratingText[t.closed.data.rating] }}
                 </el-tag>
                 <span v-if="t.closed.data.failureReason" class="muted">原因：{{ t.closed.data.failureReason }}</span>
-                <span class="muted closed-time">{{ formatTime(t.closed.time) }}</span>
+                <span class="muted closed-time" :title="formatTime(t.closed.time)">{{ hm(t.closed.time) }}</span>
               </div>
               <div v-if="t.closed.data.rootCause" class="root-cause">
                 <span class="muted">真实根因</span>
@@ -69,15 +65,12 @@
             </div>
 
             <template v-else>
-              <div v-if="t.user?.data.changeId" class="auto-note">
-                <el-icon><Operation /></el-icon>
-                <span>已把执行结果交给 agent 验证</span>
-              </div>
-              <div v-else-if="t.user" class="msg user">
+              <!-- 变更执行完自动发起的验证轮不显示提问，接着上一轮的变更卡片往下看即可。 -->
+              <div v-if="t.user && !t.user.data.changeId" class="msg user">
                 <div class="user-bubble">{{ t.user.data.text }}</div>
               </div>
 
-              <div class="msg assistant">
+              <div class="msg assistant" :class="{ last: i === lastAnswerIndex }">
                 <div class="assistant-body">
                   <ToolSteps v-if="t.steps.length || isLive(i)" :steps="t.steps" :running="isLive(i)" :progress-text="progressText" />
 
@@ -91,17 +84,13 @@
                   <ChangeCard v-for="cid in t.changes" :key="cid" :change="changeLatest[cid]" :case-id="props.id"
                     :site-name="kase.site.name" :case-open="kase.status === 'open'" :running="running" />
 
-                  <div v-for="m in t.memories" :key="m.id" class="memory-note">
-                    <el-icon><Collection /></el-icon>
-                    <span>{{ m.data.output }}</span>
-                    <router-link to="/memories" class="memory-link">管理记忆</router-link>
-                  </div>
+                  <MemoryNote v-for="m in t.memories" :key="m.id" :text="m.data.output" />
 
                   <div v-if="t.answer" class="msg-actions">
                     <el-tooltip content="复制回答（Markdown 原文）" placement="bottom">
                       <button type="button" class="icon-btn" @click="copy(t.answer.data.text)"><el-icon><CopyDocument /></el-icon></button>
                     </el-tooltip>
-                    <span class="muted">{{ formatTime(t.answer.time) }}</span>
+                    <span class="msg-time" :title="formatTime(t.answer.time)">{{ hm(t.answer.time) }}</span>
                   </div>
                 </div>
               </div>
@@ -154,7 +143,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { CircleCheck, Collection, CopyDocument, MoreFilled, Operation, WarningFilled } from '@element-plus/icons-vue'
+import { CircleCheck, CopyDocument, MoreFilled, WarningFilled } from '@element-plus/icons-vue'
 import { api, formatSeconds, formatTime, ratingText, ratingType } from '../api'
 import { caseStore, loadCases } from '../caseStore'
 import { copyText } from '../markdown'
@@ -162,6 +151,7 @@ import Composer from '../components/Composer.vue'
 import MarkdownView from '../components/MarkdownView.vue'
 import ToolSteps from '../components/ToolSteps.vue'
 import ChangeCard from '../components/ChangeCard.vue'
+import MemoryNote from '../components/MemoryNote.vue'
 import SidebarToggle from '../components/SidebarToggle.vue'
 import { shell } from '../shell'
 
@@ -183,6 +173,12 @@ const contextUsage = computed(() => {
   }
   return null
 })
+/** 回答下方只显示到分钟；完整时间放在悬停提示里。今天以外的加上日期。 */
+function hm(iso) {
+  const d = new Date(iso)
+  const time = d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+  return d.toDateString() === new Date().toDateString() ? time : `${d.getMonth() + 1}月${d.getDate()}日 ${time}`
+}
 const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
 
 // 执行器是否在线看站点列表（侧栏加载时会取，定时刷新）。
@@ -237,6 +233,9 @@ const turns = computed(() => {
   }
   return out
 })
+
+/** 最后一条有回答的轮次：它的复制和时间一直显示，其余的悬停才出现。 */
+const lastAnswerIndex = computed(() => turns.value.findLastIndex((t) => t.answer))
 
 const progressText = computed(() => {
   const last = events.value.filter((e) => e.kind !== 'title').pop()
@@ -395,7 +394,7 @@ onBeforeUnmount(() => source?.close())
   flex: 1;
   min-width: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -424,7 +423,7 @@ onBeforeUnmount(() => source?.close())
   padding: 2px 10px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -447,7 +446,7 @@ onBeforeUnmount(() => source?.close())
 }
 .case-info {
   padding: 6px 16px 8px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.8;
   color: var(--text-muted);
   max-width: 320px;
@@ -458,7 +457,7 @@ onBeforeUnmount(() => source?.close())
   min-height: 0;
 }
 .thread {
-  max-width: 860px;
+  max-width: 768px;
   margin: 0 auto;
   padding: 24px 24px 32px;
   display: flex;
@@ -477,7 +476,7 @@ onBeforeUnmount(() => source?.close())
   white-space: pre-wrap;
   word-break: break-word;
   line-height: 1.7;
-  font-size: 15px;
+  font-size: var(--fs-body);
 }
 .msg.assistant {
   display: flex;
@@ -501,40 +500,28 @@ onBeforeUnmount(() => source?.close())
 .error-box .el-icon {
   margin-top: 3px;
 }
-.auto-note {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--text-muted);
-}
-.memory-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin-top: 10px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-}
-.memory-note > .el-icon {
-  margin-top: 3px;
-  flex-shrink: 0;
-}
-.memory-link {
-  flex-shrink: 0;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
+/* 复制和时间平时隐藏，悬停到这条回答时才出现；最后一条一直显示；手机上没有悬停，一直显示。占位保留，出现时不跳动。 */
 .msg-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 10px;
+  gap: 6px;
+  margin: 8px 0 0 -4px;
+  opacity: 0;
+  transition: opacity 0.15s;
 }
-.msg-actions .muted {
-  font-size: 12px;
+.msg.assistant:hover .msg-actions,
+.msg.assistant.last .msg-actions,
+.msg-actions:focus-within {
+  opacity: 1;
+}
+@media (hover: none) {
+  .msg-actions {
+    opacity: 1;
+  }
+}
+.msg-time {
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
 }
 .icon-btn {
   border: none;
@@ -567,7 +554,7 @@ onBeforeUnmount(() => source?.close())
 }
 .closed-time {
   margin-left: auto;
-  font-size: 12px;
+  font-size: 13px;
 }
 .root-cause {
   margin-top: 8px;
@@ -582,7 +569,7 @@ onBeforeUnmount(() => source?.close())
   background: var(--surface);
 }
 .foot-inner {
-  max-width: 860px;
+  max-width: 768px;
   margin: 0 auto;
 }
 .closed-notice {
@@ -598,7 +585,7 @@ onBeforeUnmount(() => source?.close())
 }
 .disclaimer {
   text-align: center;
-  font-size: 12px;
+  font-size: var(--fs-aux);
   color: var(--text-muted);
   margin-top: 8px;
 }

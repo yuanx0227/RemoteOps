@@ -176,12 +176,12 @@ watch(() => route.query.site, () => {
   flex: 1;
 }
 .site-option-state {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 .offline-note {
   margin: 8px 4px 0;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 

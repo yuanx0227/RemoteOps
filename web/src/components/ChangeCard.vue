@@ -135,7 +135,7 @@ async function act(kind) {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-secondary);
 }
 .ap-dot {
@@ -156,7 +156,7 @@ async function act(kind) {
   margin-top: 8px;
 }
 .ap-verb {
-  font-size: 16px;
+  font-size: var(--fs-body);
   font-weight: 600;
   color: var(--text);
 }
@@ -178,7 +178,7 @@ async function act(kind) {
   background: var(--code-bg);
   color: var(--text);
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-all;
@@ -200,7 +200,7 @@ async function act(kind) {
 .ap-hint {
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 .ap-btn {
@@ -254,7 +254,7 @@ async function act(kind) {
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-ui);
   text-align: left;
   cursor: pointer;
 }
@@ -278,7 +278,6 @@ async function act(kind) {
 }
 .done-state {
   flex-shrink: 0;
-  font-weight: 600;
 }
 .failed .done-state,
 .denied .done-state {
@@ -293,12 +292,12 @@ async function act(kind) {
 }
 .done-action code {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
 }
 .done-meta {
   margin-left: auto;
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 .chevron {
@@ -315,7 +314,7 @@ async function act(kind) {
 }
 .detail-label {
   margin-top: 8px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 .done-detail p {
@@ -332,7 +331,7 @@ async function act(kind) {
   border-radius: 8px;
   background: var(--code-bg);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-all;

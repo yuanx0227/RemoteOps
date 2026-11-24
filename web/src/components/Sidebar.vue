@@ -369,7 +369,7 @@ onBeforeUnmount(() => clearInterval(timer))
   padding: 0 2px 12px;
 }
 .group-label {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   padding: 14px 10px 4px;
 }
@@ -389,7 +389,7 @@ onBeforeUnmount(() => clearInterval(timer))
   border-radius: 6px;
   background: transparent;
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   cursor: pointer;
   text-align: left;
@@ -505,7 +505,7 @@ onBeforeUnmount(() => clearInterval(timer))
   border-radius: 50%;
   background: var(--active);
   color: var(--text);
-  font-size: 12px;
+  font-size: 13px;
   display: inline-flex;
   align-items: center;
   justify-content: center;

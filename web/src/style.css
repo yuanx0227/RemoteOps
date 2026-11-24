@@ -1,52 +1,68 @@
 :root {
-  --page-bg: #ffffff;
-  --surface: #ffffff;
-  --surface-muted: #f7f7f8;
-  --sidebar-bg: #f9f9f9;
-  --text: #1f1f1f;
-  --text-secondary: #5d5d5d;
-  --text-muted: #8f8f8f;
-  --border: #e8e8e8;
-  --border-strong: #d0d0d0;
-  --hover: #efefef;
-  --active: #e7e7e7;
-  --user-bubble: #f1f1f1;
-  --code-bg: #f7f7f8;
-  --code-inline-bg: #efefef;
-  --accent: #1f1f1f;
-  --on-accent: #ffffff;
+  /* 暖灰：比纯中性灰柔和，长时间看不刺眼。 */
+  --page-bg: #faf9f7;
+  --surface: #faf9f7;
+  --surface-muted: #f2f1ed;
+  --sidebar-bg: #f3f2ee;
+  --text: #2b2a27;
+  /* 回答正文比粗体淡一档，粗体靠明暗差跳出来，不用把字重压得很黑。 */
+  --text-body: #3d3c37;
+  --text-strong: #141413;
+  --text-secondary: #5e5d59;
+  --text-muted: #7f7d77;
+  --border: #e6e4de;
+  --border-strong: #d3d1c9;
+  --hover: #ebe9e3;
+  --active: #e5e3dc;
+  --user-bubble: #efeee9;
+  --code-bg: #f2f1ed;
+  --code-inline-bg: #ebe9e3;
+  --accent: #2b2a27;
+  --on-accent: #faf9f7;
   --online: #22a559;
-  --mono: 'JetBrains Mono', Consolas, 'Courier New', monospace;
+  --mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, 'Courier New', monospace;
   --sidebar-width: 260px;
+  /* 字号只用三档：正文 16、界面 14、辅助 13。 */
+  --fs-body: 16px;
+  --fs-ui: 14px;
+  --fs-aux: 13px;
+  --el-bg-color: #faf9f7;
+  --el-bg-color-page: #faf9f7;
+  --el-fill-color-blank: #faf9f7;
 }
 /* 深色：和 Element Plus 的 html.dark 一起切换（见 theme.js）。 */
 html.dark {
-  --page-bg: #212121;
-  --surface: #212121;
-  --surface-muted: #2a2a2a;
-  --sidebar-bg: #181818;
-  --text: #ececec;
-  --text-secondary: #b4b4b4;
-  --text-muted: #8a8a8a;
-  --border: #333333;
-  --border-strong: #4a4a4a;
-  --hover: #2c2c2c;
-  --active: #303030;
-  --user-bubble: #303030;
-  --code-bg: #1a1a1a;
-  --code-inline-bg: #333333;
-  --accent: #ececec;
-  --on-accent: #1f1f1f;
+  --page-bg: #262624;
+  --surface: #262624;
+  --surface-muted: #2f2e2b;
+  --sidebar-bg: #1f1e1d;
+  --text: #e6e4df;
+  --text-body: #d2d0c9;
+  --text-strong: #faf9f5;
+  --text-secondary: #b3b1aa;
+  --text-muted: #8d8b84;
+  --border: #393835;
+  --border-strong: #4c4a46;
+  --hover: #31302d;
+  --active: #383733;
+  --user-bubble: #34332f;
+  --code-bg: #1f1e1d;
+  --code-inline-bg: #383733;
+  --accent: #e6e4df;
+  --on-accent: #262624;
   --online: #3cc074;
-  --el-bg-color: #212121;
-  --el-bg-color-overlay: #2a2a2a;
+  --el-bg-color: #262624;
+  --el-bg-color-page: #262624;
+  --el-fill-color-blank: #262624;
+  --el-bg-color-overlay: #2f2e2b;
 }
 html, body, #app {
   margin: 0;
   height: 100%;
   /* 手机浏览器地址栏和键盘会改变可见高度，dvh 跟着变，输入框不会被挡住。 */
   height: 100dvh;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  font-size: var(--fs-ui);
   background: var(--page-bg);
   color: var(--text);
   -webkit-font-smoothing: antialiased;
@@ -112,7 +128,7 @@ html, body, #app {
   white-space: pre-wrap;
   word-break: break-all;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-aux);
   line-height: 1.55;
   margin: 0;
   max-height: 420px;
@@ -124,7 +140,7 @@ html, body, #app {
 }
 .muted {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--fs-aux);
 }
 .clickable {
   cursor: pointer;

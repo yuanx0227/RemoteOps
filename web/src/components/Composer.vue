@@ -63,14 +63,19 @@ defineExpose({ focus: () => input.value?.focus() })
 
 <style scoped>
 .composer {
-  border: 1px solid var(--border-strong);
-  border-radius: 16px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
   background: var(--surface);
-  padding: 12px 10px 8px 16px;
+  padding: 14px 10px 10px 18px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 4px 20px rgba(0, 0, 0, 0.04);
   transition: border-color 0.15s;
 }
 .composer.focused {
-  border-color: var(--text-muted);
+  border-color: var(--border-strong);
+}
+html.dark .composer {
+  background: var(--surface-muted);
+  box-shadow: none;
 }
 .input {
   display: block;
@@ -80,7 +85,7 @@ defineExpose({ focus: () => input.value?.focus() })
   resize: none;
   background: transparent;
   font: inherit;
-  font-size: 15px;
+  font-size: var(--fs-body);
   line-height: 1.6;
   color: var(--text);
   max-height: 240px;
