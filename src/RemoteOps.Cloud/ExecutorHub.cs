@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using RemoteOps.Cloud.Data;
@@ -37,14 +39,54 @@ public sealed class ExecutorConnection(
     }
 }
 
+/// <summary>
+/// 一个还没接入站点的执行器（hello 里没有令牌），等管理员在 Web 端输入配对码接入（docs/adr/0014）。
+/// 它在接入前收不到任何工具调用。
+/// </summary>
+public sealed class PendingExecutor(
+    WsChannel channel, string hostname, string? remoteIp, string os, string version, string? productVersion, string pairingCode)
+{
+    public string Id { get; } = Guid.NewGuid().ToString("N")[..12];
+    public WsChannel Channel { get; } = channel;
+    public string Hostname { get; } = hostname;
+    public string? RemoteIp { get; } = remoteIp;
+    public string Os { get; } = os;
+    public string Version { get; } = version;
+    public string? ProductVersion { get; } = productVersion;
+    public DateTime ConnectedAt { get; } = DateTime.UtcNow;
+
+    /// <summary>云端生成、只显示在执行器窗口里的配对码；Web 端列表不返回它，管理员要从现场拿到才能接入。</summary>
+    public string PairingCode { get; } = pairingCode;
+
+    public int FailedAttempts;
+}
+
 /// <summary>管理所有站点执行器的连接，并把工具调用路由到对应站点。</summary>
 public sealed class ExecutorHub(CloudOptions options, IDbContextFactory<AppDb> dbFactory, ILogger<ExecutorHub> logger)
 {
+    /// <summary>同时等待接入的执行器上限，防止有人刷连接。</summary>
+    private const int MaxPending = 20;
+
+    /// <summary>配对码输错这么多次，就断开这个待接入的执行器（它重连后会换一个新配对码）。</summary>
+    private const int MaxPairingAttempts = 5;
+
     private readonly ConcurrentDictionary<string, ExecutorConnection> _connections = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, PendingExecutor> _pending = new();
+    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>执行器上线、离线、等待接入或接入完成时完成的任务，Web 端据此实时刷新在线状态。每次变化后换一个新的。</summary>
+    public Task Changed => Volatile.Read(ref _changed).Task;
+
+    private void NotifyChanged() =>
+        Interlocked.Exchange(ref _changed, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
 
     public ExecutorConnection? Get(string siteId) => _connections.TryGetValue(siteId, out ExecutorConnection? c) ? c : null;
 
-    public async Task HandleAsync(WebSocket socket, CancellationToken ct)
+    public IReadOnlyList<PendingExecutor> ListPending() => _pending.Values.OrderBy(p => p.ConnectedAt).ToList();
+
+    public PendingExecutor? GetPending(string id) => _pending.TryGetValue(id, out PendingExecutor? p) ? p : null;
+
+    public async Task HandleAsync(WebSocket socket, string? remoteIp, CancellationToken ct)
     {
         var channel = new WsChannel(socket);
 
@@ -63,20 +105,27 @@ public sealed class ExecutorHub(CloudOptions options, IDbContextFactory<AppDb> d
             }
         }
 
+        if (hello is { Type: MessageTypes.Hello } && string.IsNullOrEmpty(hello.Token))
+        {
+            await HandlePendingAsync(channel, hello, remoteIp, ct);
+            return;
+        }
+
+        // 按令牌识别站点：令牌是高熵随机串，哈希唯一对应一个站点。这样在 Web 端改站点标识，现场不用跟着改。
         Site? site = null;
-        if (hello is { Type: MessageTypes.Hello, SiteId: not null })
+        if (hello is { Type: MessageTypes.Hello })
         {
             await using AppDb db = await dbFactory.CreateDbContextAsync(ct);
-            string siteId = hello.SiteId;
-            site = await db.Sites.AsNoTracking().FirstOrDefaultAsync(s => s.SiteId == siteId, ct);
+            string tokenHash = Secrets.HashToken(hello.Token!);
+            site = await db.Sites.AsNoTracking().FirstOrDefaultAsync(s => s.TokenHash == tokenHash, ct);
         }
 
         if (site is null || !Secrets.VerifyToken(hello!.Token, site.TokenHash))
         {
-            logger.LogWarning("拒绝了一个执行器连接：站点“{SiteId}”不存在或令牌错误", hello?.SiteId);
+            logger.LogWarning("拒绝了一个执行器连接（{Ip}）：令牌错误或站点已删除，执行器配置的站点是“{SiteId}”", remoteIp, hello?.SiteId);
             try
             {
-                await channel.SendAsync(new Envelope { Type = MessageTypes.Error, Message = "站点不存在或令牌错误" }, ct);
+                await channel.SendAsync(new Envelope { Type = MessageTypes.Unauthorized, Message = "令牌错误或站点已删除" }, ct);
             }
             catch (Exception ex) when (ex is WebSocketException or OperationCanceledException)
             {
@@ -96,7 +145,8 @@ public sealed class ExecutorHub(CloudOptions options, IDbContextFactory<AppDb> d
         }
 
         _connections[site.SiteId] = connection;
-        await channel.SendAsync(new Envelope { Type = MessageTypes.HelloAck }, ct);
+        NotifyChanged();
+        await channel.SendAsync(new Envelope { Type = MessageTypes.HelloAck, SiteId = site.SiteId, Message = site.Name }, ct);
         logger.LogInformation("站点上线：{Name}（{SiteId}），执行器 {Version}，{Tools} 个工具，产品版本 {ProductVersion}，{Os}",
             site.Name, site.SiteId, connection.Version, connection.Tools.Count, connection.ProductVersion ?? "未上报", connection.Os);
 
@@ -124,10 +174,132 @@ public sealed class ExecutorHub(CloudOptions options, IDbContextFactory<AppDb> d
         }
         finally
         {
-            _connections.TryRemove(new KeyValuePair<string, ExecutorConnection>(site.SiteId, connection));
+            if (_connections.TryRemove(new KeyValuePair<string, ExecutorConnection>(site.SiteId, connection)))
+            {
+                NotifyChanged();
+            }
+
             connection.FailPending("执行器已断开");
             await channel.CloseAsync("closing");
             logger.LogInformation("站点离线：{Name}（{SiteId}）", site.Name, site.SiteId);
+        }
+    }
+
+    /// <summary>登记一个没有令牌的执行器，等到它断开或被接入、拒绝为止。</summary>
+    private async Task HandlePendingAsync(WsChannel channel, Envelope hello, string? remoteIp, CancellationToken ct)
+    {
+        if (_pending.Count >= MaxPending)
+        {
+            logger.LogWarning("待接入的执行器已达上限 {Max} 个，拒绝了来自 {Ip} 的执行器", MaxPending, remoteIp);
+            await TrySendAsync(channel, new Envelope { Type = MessageTypes.Error, Message = "等待接入的执行器太多，请管理员先处理已有的" }, ct);
+            await channel.CloseAsync("too many pending");
+            return;
+        }
+
+        string code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6");
+        var pending = new PendingExecutor(
+            channel, Clip(hello.Hostname, 64) ?? "未知主机", remoteIp, Clip(hello.Os, 200) ?? "", Clip(hello.ExecutorVersion, 32) ?? "",
+            Clip(hello.ProductVersion, 64), code);
+        _pending[pending.Id] = pending;
+        NotifyChanged();
+        logger.LogInformation("有执行器等待接入：{Hostname}（{Ip}），{Os}", pending.Hostname, remoteIp, pending.Os);
+        try
+        {
+            await channel.SendAsync(new Envelope { Type = MessageTypes.EnrollPending, PairingCode = code }, ct);
+            while (await channel.ReceiveAsync(ct) is not null)
+            {
+                // 接入前不处理执行器发来的任何消息，只等它断开或被接入。
+            }
+        }
+        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or IOException or InvalidDataException or System.Text.Json.JsonException)
+        {
+            // 断开了。
+        }
+        finally
+        {
+            _pending.TryRemove(new KeyValuePair<string, PendingExecutor>(pending.Id, pending));
+            NotifyChanged(); // 接入、拒绝时已经移出列表，这里统一通知一次
+            await channel.CloseAsync("closing");
+        }
+
+        static string? Clip(string? v, int max)
+        {
+            string t = (v ?? "").Trim();
+            return t.Length == 0 ? null : t[..Math.Min(t.Length, max)];
+        }
+    }
+
+    /// <summary>核对管理员输入的配对码。返回错误信息，正确时返回 null。输错太多次会断开这个执行器。</summary>
+    public string? CheckPairingCode(string pendingId, string? code)
+    {
+        if (GetPending(pendingId) is not { } pending)
+        {
+            return "这个执行器已经断开，或者已被处理";
+        }
+
+        string input = new((code ?? "").Where(char.IsAsciiDigit).ToArray());
+        if (CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(input), Encoding.ASCII.GetBytes(pending.PairingCode)))
+        {
+            return null;
+        }
+
+        if (Interlocked.Increment(ref pending.FailedAttempts) >= MaxPairingAttempts && _pending.TryRemove(pendingId, out _))
+        {
+            logger.LogWarning("执行器 {Hostname}（{Ip}）的配对码输错 {Max} 次，已断开", pending.Hostname, pending.RemoteIp, MaxPairingAttempts);
+            _ = RejectCoreAsync(pending, "配对码输错次数过多");
+            return "配对码输错次数过多，已断开这个执行器；在现场重新运行执行器会显示新的配对码";
+        }
+
+        return "配对码不对，请核对现场执行器窗口里显示的配对码";
+    }
+
+    /// <summary>把站点和令牌下发给待接入的执行器，执行器保存后用令牌重连。执行器已经断开时返回 false。</summary>
+    public async Task<bool> CompleteEnrollAsync(string pendingId, Site site, string token, CancellationToken ct)
+    {
+        if (!_pending.TryRemove(pendingId, out PendingExecutor? pending))
+        {
+            return false;
+        }
+
+        bool sent = await TrySendAsync(pending.Channel,
+            new Envelope { Type = MessageTypes.Enrolled, SiteId = site.SiteId, Token = token, Message = site.Name }, ct);
+        if (sent)
+        {
+            logger.LogInformation("执行器 {Hostname}（{Ip}）已接入站点 {Name}（{SiteId}）", pending.Hostname, pending.RemoteIp, site.Name, site.SiteId);
+        }
+
+        return sent;
+    }
+
+    /// <summary>拒绝一个待接入的执行器，执行器收到后停止运行。</summary>
+    public async Task<bool> RejectAsync(string pendingId)
+    {
+        if (!_pending.TryRemove(pendingId, out PendingExecutor? pending))
+        {
+            return false;
+        }
+
+        logger.LogInformation("拒绝了执行器 {Hostname}（{Ip}）的接入", pending.Hostname, pending.RemoteIp);
+        await RejectCoreAsync(pending, "管理员拒绝了接入");
+        return true;
+    }
+
+    private static async Task RejectCoreAsync(PendingExecutor pending, string reason)
+    {
+        await TrySendAsync(pending.Channel, new Envelope { Type = MessageTypes.EnrollRejected, Message = reason }, CancellationToken.None);
+        await pending.Channel.CloseAsync("rejected");
+    }
+
+    private static async Task<bool> TrySendAsync(WsChannel channel, Envelope envelope, CancellationToken ct)
+    {
+        try
+        {
+            await channel.SendAsync(envelope, ct);
+            return true;
+        }
+        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException or IOException)
+        {
+            return false;
         }
     }
 
@@ -136,6 +308,7 @@ public sealed class ExecutorHub(CloudOptions options, IDbContextFactory<AppDb> d
     {
         if (_connections.TryRemove(siteId, out ExecutorConnection? c))
         {
+            NotifyChanged();
             c.FailPending("执行器被管理员断开");
             _ = c.Channel.CloseAsync("revoked");
         }

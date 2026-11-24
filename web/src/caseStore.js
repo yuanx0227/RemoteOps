@@ -51,6 +51,27 @@ export async function loadSites() {
   return caseStore.sites
 }
 
+// 执行器上线、离线、等待接入时云端推送 changed（/api/sites/stream），各页面收到后重新拉取自己的列表。
+// 所有订阅共用一个连接；断线时浏览器会自动重连，连上时云端会先推一次，错过的变化也能补上。
+const siteListeners = new Set()
+let siteSource = null
+
+/** 订阅执行器状态变化，返回取消订阅的函数。 */
+export function onSitesChanged(fn) {
+  siteListeners.add(fn)
+  if (!siteSource) {
+    siteSource = new EventSource('/api/sites/stream')
+    siteSource.addEventListener('changed', () => siteListeners.forEach((f) => f()))
+  }
+  return () => {
+    siteListeners.delete(fn)
+    if (siteListeners.size === 0 && siteSource) {
+      siteSource.close()
+      siteSource = null
+    }
+  }
+}
+
 /** 按「今天 / 昨天 / 最近 7 天 / 更早」分组，和常见 AI 工具的会话列表一致。 */
 export function groupByDate(cases) {
   const startOfToday = new Date()

@@ -1,3 +1,5 @@
+using RemoteOps.Cloud.Data;
+
 namespace RemoteOps.Cloud;
 
 /// <summary>云端配置，对应 appsettings.json 的 "RemoteOps" 节。站点、账号、case 都在数据库里。</summary>
@@ -21,6 +23,9 @@ public sealed class CloudOptions
     /// <summary>其中常用记忆（读得最多的几条）直接放正文的字符数。</summary>
     public int MemoryCoreChars { get; set; } = 3000;
 
+    /// <summary>距上次自动整理记忆后，某个站点能看到的记忆累计变更多少次就再整理一次（见 MemoryCurator）。</summary>
+    public int MemoryCurateAfterChanges { get; set; } = 10;
+
     /// <summary>case 多久没有活动就自动关闭。</summary>
     public int CaseIdleHours { get; set; } = 24;
 
@@ -40,6 +45,29 @@ public sealed class CloudOptions
     /// 旧版配置文件里的站点。只在数据库里还没有任何站点时导入一次，之后在 Web 端管理。
     /// </summary>
     public List<LegacySite> Sites { get; set; } = new();
+
+    /// <summary>这个站点实际使用的大模型配置。</summary>
+    public LlmOptions LlmFor(Site site)
+    {
+        LlmOptions global = Llm;
+        if (string.IsNullOrWhiteSpace(site.LlmBaseUrl))
+        {
+            return global;
+        }
+
+        // 站点覆盖：没填的项沿用全局配置；Thinking / ReasoningEffort 填 "-" 表示不发送。
+        return new LlmOptions
+        {
+            BaseUrl = site.LlmBaseUrl,
+            Model = string.IsNullOrWhiteSpace(site.LlmModel) ? global.Model : site.LlmModel,
+            ApiKeyEnv = site.LlmApiKeyEnv ?? "",
+            Thinking = site.LlmThinking == "-" ? null : site.LlmThinking ?? global.Thinking,
+            ReasoningEffort = site.LlmReasoningEffort == "-" ? null : site.LlmReasoningEffort ?? global.ReasoningEffort,
+            MaxToolRounds = global.MaxToolRounds,
+            TimeoutSeconds = global.TimeoutSeconds,
+            ContextWindowTokens = global.ContextWindowTokens,
+        };
+    }
 }
 
 public sealed class LlmOptions

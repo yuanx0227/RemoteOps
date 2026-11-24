@@ -42,10 +42,12 @@ builder.Services.AddSingleton(sp => new CodeSnapshotService(options, contentRoot
 builder.Services.AddSingleton<CaseEventBus>();
 builder.Services.AddSingleton<CaseEventWriter>();
 builder.Services.AddSingleton<MemoryStore>();
+builder.Services.AddSingleton<MemoryCurator>();
 builder.Services.AddSingleton<ChangeStore>();
 builder.Services.AddSingleton<CaseService>();
 builder.Services.AddSingleton<ChangeService>();
 builder.Services.AddHostedService<CaseIdleCloser>();
+builder.Services.AddHostedService<MemoryCuratorWorker>();
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping);
 
@@ -108,7 +110,7 @@ app.Map("/ws/executor", async (HttpContext context, ExecutorHub hub) =>
     }
 
     using var socket = await context.WebSockets.AcceptWebSocketAsync();
-    await hub.HandleAsync(socket, context.RequestAborted);
+    await hub.HandleAsync(socket, context.Connection.RemoteIpAddress?.ToString(), context.RequestAborted);
 });
 
 app.MapApi();

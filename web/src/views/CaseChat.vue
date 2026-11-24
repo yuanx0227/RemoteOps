@@ -46,7 +46,7 @@
       <div ref="scroller" class="scroller scroll-thin" @scroll="onScroll">
         <div class="thread">
           <template v-for="(t, i) in turns" :key="t.id">
-            <MemoryNote v-if="t.learned" head="根据真实根因记住了一条经验" :body="t.learned.data.content" />
+            <MemoryNote v-if="t.learned" :head="t.learned.data.updated ? `根据真实根因更新了记忆 #${t.learned.data.id}` : '根据真实根因记住了一条经验'" :body="t.learned.data.content" />
 
             <div v-else-if="t.closed" class="closed-card">
               <div class="closed-head">
@@ -226,7 +226,8 @@ const turns = computed(() => {
     }
     else if (e.kind === 'tool') {
       cur.steps.push(e)
-      if (['memory_save', 'memory_update', 'memory_delete'].includes(e.data.name) && e.data.status === 'ok') cur.memories.push(e)
+      // memory_save 找到相近记忆时不保存（输出不以「已」开头），不显示成记忆提示。
+      if (['memory_save', 'memory_update', 'memory_delete'].includes(e.data.name) && e.data.status === 'ok' && e.data.output?.startsWith('已')) cur.memories.push(e)
     }
     else if (e.kind === 'answer') cur.answer = e
     else if (e.kind === 'error') cur.error = e

@@ -115,7 +115,8 @@ public sealed class RunCommandTool : ToolBase
             "run_command",
             $"在服务器上执行一条命令（{(OperatingSystem.IsWindows() ? "Windows PowerShell，出错即停止" : "/bin/sh")}）。" +
             "调用后不会马上执行：运维在界面上看到完整命令并确认后才执行，执行结果会再告诉你。" +
-            "只用来做专用工具做不到的变更，例如结束并重新拉起一个不是服务的程序；启停服务用 service_control，查看信息用只读工具，不要用它查。" +
+            "用来做专用工具做不到的事：变更（例如结束并重新拉起一个不是服务的程序），或者查看只读工具查不到的信息（例如 ipconfig、route print、netstat）。" +
+            "启停服务用 service_control；只读工具能查到的信息用只读工具查，它们不需要确认。运维让你执行某条命令时，直接用它提出来。" +
             "命令要一次写完整、不能等待交互输入，多步操作写在同一条命令里，" +
             $"超过 {ctx.Options.ChangeTimeoutSeconds} 秒会被终止。" +
             (OperatingSystem.IsWindows()

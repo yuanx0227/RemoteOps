@@ -217,6 +217,12 @@ namespace RemoteOps.Cloud.Data.Migrations
                     b.Property<int?>("CreatedById")
                         .HasColumnType("integer");
 
+                    b.Property<int>("Harmful")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Helpful")
+                        .HasColumnType("integer");
+
                     b.Property<int>("HitCount")
                         .HasColumnType("integer");
 
@@ -253,6 +259,34 @@ namespace RemoteOps.Cloud.Data.Migrations
                     b.HasIndex("UpdatedById");
 
                     b.ToTable("memories", (string)null);
+                });
+
+            modelBuilder.Entity("RemoteOps.Cloud.Data.MemoryCuration", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("Changes")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SiteId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Summary")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("Time")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SiteId", "Id");
+
+                    b.ToTable("memory_curations", (string)null);
                 });
 
             modelBuilder.Entity("RemoteOps.Cloud.Data.MemoryRevision", b =>
@@ -307,6 +341,37 @@ namespace RemoteOps.Cloud.Data.Migrations
                     b.HasIndex("MemoryId", "Id");
 
                     b.ToTable("memory_revisions", (string)null);
+                });
+
+            modelBuilder.Entity("RemoteOps.Cloud.Data.MemoryUsage", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<long>("CaseId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("MemoryId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Rating")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime>("Time")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MemoryId");
+
+                    b.HasIndex("CaseId", "MemoryId")
+                        .IsUnique();
+
+                    b.ToTable("memory_usages", (string)null);
                 });
 
             modelBuilder.Entity("RemoteOps.Cloud.Data.Site", b =>
@@ -517,6 +582,30 @@ namespace RemoteOps.Cloud.Data.Migrations
                     b.Navigation("Site");
 
                     b.Navigation("UpdatedBy");
+                });
+
+            modelBuilder.Entity("RemoteOps.Cloud.Data.MemoryCuration", b =>
+                {
+                    b.HasOne("RemoteOps.Cloud.Data.Site", null)
+                        .WithMany()
+                        .HasForeignKey("SiteId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("RemoteOps.Cloud.Data.MemoryUsage", b =>
+                {
+                    b.HasOne("RemoteOps.Cloud.Data.Case", null)
+                        .WithMany()
+                        .HasForeignKey("CaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("RemoteOps.Cloud.Data.Memory", null)
+                        .WithMany()
+                        .HasForeignKey("MemoryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("RemoteOps.Cloud.Data.UserSite", b =>

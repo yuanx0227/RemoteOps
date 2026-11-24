@@ -45,9 +45,13 @@ public sealed class Envelope
 {
     public string Type { get; set; } = "";
 
-    // hello（执行器 → 云端）
+    // hello（执行器 → 云端）。云端按 Token 识别站点；Token 为空表示还没接入，进入待接入（docs/adr/0014）。
+    // hello_ack 和 enrolled 里，云端用 SiteId 告诉执行器它属于哪个站点。
     public string? SiteId { get; set; }
     public string? Token { get; set; }
+
+    /// <summary>执行器所在机器的主机名，待接入时给管理员辨认是哪台机器。</summary>
+    public string? Hostname { get; set; }
     public string? ExecutorVersion { get; set; }
     public string? Os { get; set; }
     public List<ToolDefinition>? Tools { get; set; }
@@ -66,7 +70,10 @@ public sealed class Envelope
     public string? Output { get; set; }
     public long? DurationMs { get; set; }
 
-    // error 等
+    // enroll_pending（云端 → 执行器）：云端生成的配对码，执行器显示出来，管理员接入时要输入它。
+    public string? PairingCode { get; set; }
+
+    // error、hello_ack / enrolled 里的站点名称等
     public string? Message { get; set; }
 }
 
@@ -79,6 +86,18 @@ public static class MessageTypes
     public const string Ping = "ping";
     public const string Pong = "pong";
     public const string Error = "error";
+
+    /// <summary>令牌不对或站点不存在。用接入得到的令牌时，执行器据此回到待接入。</summary>
+    public const string Unauthorized = "unauthorized";
+
+    /// <summary>没有令牌的执行器已登记为待接入，等管理员在 Web 端接入。</summary>
+    public const string EnrollPending = "enroll_pending";
+
+    /// <summary>管理员已接入：带上站点和令牌，执行器保存后用令牌重连。</summary>
+    public const string Enrolled = "enrolled";
+
+    /// <summary>管理员拒绝了接入（或配对码错误次数过多）。</summary>
+    public const string EnrollRejected = "enroll_rejected";
 }
 
 public static class ToolStatus

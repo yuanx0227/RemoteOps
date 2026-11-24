@@ -146,7 +146,13 @@ public sealed class Memory
 
     public DateTime? LastUsedAt { get; set; }
 
-    /// <summary>agent（排查中记下）、rootcause（结案时从真实根因提炼）、manual（在 Web 端手动添加）。</summary>
+    /// <summary>读过它的 case 结案评价为「答对」的次数（见 <see cref="MemoryUsage"/>）。</summary>
+    public int Helpful { get; set; }
+
+    /// <summary>读过它的 case 结案评价为「答错」的次数。答错多于答对的会排到后面，并提示 agent 先取证核实。</summary>
+    public int Harmful { get; set; }
+
+    /// <summary>agent（排查中记下）、rootcause（结案时从真实根因提炼）、manual（在 Web 端手动添加）、curator（后台自动整理）。</summary>
     public string Source { get; set; } = MemorySource.Agent;
 
     /// <summary>从哪个 case 里来的；手动添加的为空。</summary>
@@ -169,6 +175,9 @@ public static class MemorySource
     public const string Agent = "agent";
     public const string RootCause = "rootcause";
     public const string Manual = "manual";
+
+    /// <summary>后台自动整理（合并重复、补标题、清理没用的）。</summary>
+    public const string Curator = "curator";
 }
 
 public static class MemoryAction
@@ -201,6 +210,36 @@ public sealed class MemoryRevision
     public long? CaseId { get; set; }
     public int? UserId { get; set; }
     public DateTime Time { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// 某个 case 里 agent 用 memory_read 读过某条记忆。结案评价后按评价给记忆加减分（Rating 记下已经计过哪个评价，不重复计）。
+/// </summary>
+public sealed class MemoryUsage
+{
+    public long Id { get; set; }
+    public long MemoryId { get; set; }
+    public long CaseId { get; set; }
+    public DateTime Time { get; set; } = DateTime.UtcNow;
+
+    /// <summary>计分时 case 的评价；为空表示还没计分。</summary>
+    public string? Rating { get; set; }
+}
+
+/// <summary>一次后台自动整理记忆的结果，用来决定下次什么时候整理，也显示在记忆页上。</summary>
+public sealed class MemoryCuration
+{
+    public long Id { get; set; }
+
+    /// <summary>整理的是哪个站点能看到的记忆（全局 + 该站点）。</summary>
+    public int SiteId { get; set; }
+
+    public DateTime Time { get; set; } = DateTime.UtcNow;
+
+    /// <summary>改了几处（合并、改标题、删除各算一处）。</summary>
+    public int Changes { get; set; }
+
+    public string Summary { get; set; } = "";
 }
 
 /// <summary>排查过程中的一条记录：提问、进度、工具调用、结论、错误、结案。也是审计记录。</summary>
@@ -301,6 +340,8 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
     public DbSet<CaseEvent> CaseEvents => Set<CaseEvent>();
     public DbSet<Memory> Memories => Set<Memory>();
     public DbSet<MemoryRevision> MemoryRevisions => Set<MemoryRevision>();
+    public DbSet<MemoryUsage> MemoryUsages => Set<MemoryUsage>();
+    public DbSet<MemoryCuration> MemoryCurations => Set<MemoryCuration>();
     public DbSet<ChangeRequest> ChangeRequests => Set<ChangeRequest>();
 
     protected override void OnModelCreating(ModelBuilder b)
@@ -369,6 +410,23 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
             e.Property(x => x.Title).HasMaxLength(MemoryStore.MaxTitleLength);
             e.HasIndex(x => new { x.MemoryId, x.Id });
             e.HasIndex(x => x.Time);
+        });
+
+        b.Entity<MemoryUsage>(e =>
+        {
+            e.ToTable("memory_usages");
+            e.Property(x => x.Rating).HasMaxLength(16);
+            e.HasIndex(x => new { x.CaseId, x.MemoryId }).IsUnique();
+            e.HasIndex(x => x.MemoryId);
+            e.HasOne<Memory>().WithMany().HasForeignKey(x => x.MemoryId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<Case>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<MemoryCuration>(e =>
+        {
+            e.ToTable("memory_curations");
+            e.HasIndex(x => new { x.SiteId, x.Id });
+            e.HasOne<Site>().WithMany().HasForeignKey(x => x.SiteId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<ChangeRequest>(e =>

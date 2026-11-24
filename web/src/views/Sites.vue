@@ -7,6 +7,33 @@
       <el-button type="primary" @click="openEdit(null)">新建站点</el-button>
     </div>
 
+    <div v-if="pending.length" class="pending">
+      <div class="pending-head">
+        <b>待接入的执行器（{{ pending.length }}）</b>
+        <span class="muted">现场运行执行器后会出现在这里。点「接入」，输入执行器窗口里显示的配对码，就能新建站点或绑定到已有站点。</span>
+      </div>
+      <el-table :data="pending" size="small">
+        <el-table-column label="主机" min-width="150">
+          <template #default="{ row }">
+            <div>{{ row.hostname }}</div>
+            <div class="muted">{{ row.remoteIp }} · 已等待 {{ since(row.connectedAt) }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="系统" prop="os" min-width="180" show-overflow-tooltip />
+        <el-table-column label="执行器版本" prop="version" width="100" />
+        <el-table-column label="现场版本" width="100">
+          <template #default="{ row }">{{ row.productVersion || '未上报' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="110">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openEnroll(row)">接入</el-button>
+            <el-button link type="danger" @click="reject(row)">拒绝</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+    <div v-else class="muted hint">新站点不用改执行器配置：在现场直接运行执行器，它会出现在这里的「待接入的执行器」里，输入配对码即可接入。</div>
+
     <el-table :data="sites" v-loading="loading" empty-text="还没有站点">
       <el-table-column label="站点" min-width="160">
         <template #default="{ row }">
@@ -54,7 +81,7 @@
       <el-form label-width="110px" @submit.prevent>
         <el-divider content-position="left">基本信息</el-divider>
         <el-form-item label="站点标识" required>
-          <el-input v-model="form.siteId" placeholder="字母、数字、短横线，例如 site-a；要和执行器配置里的 siteId 一致" />
+          <el-input v-model="form.siteId" placeholder="字母、数字、短横线，例如 site-a；站点知识库目录用这个名字" />
         </el-form-item>
         <el-form-item label="名称" required><el-input v-model="form.name" placeholder="例如 A厂" /></el-form-item>
         <el-form-item label="别名"><el-input v-model="form.aliasesText" placeholder="多个用逗号分隔" /></el-form-item>
@@ -92,8 +119,46 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="enroll.visible" title="接入执行器" width="560px">
+      <el-form label-width="96px" @submit.prevent>
+        <el-form-item label="主机">{{ enroll.row?.hostname }}<span class="muted">（{{ enroll.row?.remoteIp }}）</span></el-form-item>
+        <el-form-item label="配对码" required>
+          <el-input v-model="enroll.code" maxlength="7" placeholder="现场执行器窗口里显示的 6 位数字" style="width: 220px" />
+          <div class="muted">配对码只显示在现场执行器的窗口里，用来确认接入的是你要的那台机器。</div>
+        </el-form-item>
+        <el-form-item label="接入到">
+          <el-radio-group v-model="enroll.mode">
+            <el-radio value="new">新建站点</el-radio>
+            <el-radio value="existing" :disabled="!sites.length">已有站点</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <template v-if="enroll.mode === 'new'">
+          <el-form-item label="名称" required><el-input v-model="enroll.name" placeholder="例如 B厂" /></el-form-item>
+          <el-form-item label="站点标识" required>
+            <el-input v-model="enroll.siteId" placeholder="字母、数字、短横线，例如 site-b" />
+          </el-form-item>
+        </template>
+        <template v-else>
+          <el-form-item label="站点" required>
+            <el-select v-model="enroll.existingId" filterable placeholder="选择站点" style="width: 100%">
+              <el-option v-for="s in sites" :key="s.state.id" :value="s.state.id"
+                :label="`${s.state.name}（${s.state.siteId}）${s.state.online ? ' · 执行器在线' : ''}`" />
+            </el-select>
+          </el-form-item>
+          <el-alert v-if="enrollTarget?.state.online" type="warning" :closable="false" show-icon
+            :title="`${enrollTarget.state.name} 现在有执行器在线。接入后会更换这个站点的令牌，原来的执行器立即断开并失效。`" />
+          <el-alert v-else type="info" :closable="false" show-icon title="会更换这个站点的令牌：用来替换现场的机器，或给旧站点换成自动接入。" />
+        </template>
+      </el-form>
+      <template #footer>
+        <el-button @click="enroll.visible = false">取消</el-button>
+        <el-button type="primary" :loading="enroll.saving" @click="approve">接入</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="token.visible" title="执行器令牌" width="600px">
-      <el-alert type="warning" :closable="false" show-icon title="令牌只显示这一次，请马上填进现场执行器的 executor.json。" />
+      <el-alert type="info" :closable="false" show-icon title="一般不需要手工填令牌：在现场直接运行执行器，在本页「待接入的执行器」里接入到这个站点即可。" />
+      <el-alert type="warning" :closable="false" show-icon style="margin-top: 8px" title="要手工配置时，令牌只显示这一次，请填进现场执行器的 executor.json。" />
       <pre class="mono" style="margin-top: 12px">{{ tokenSnippet }}</pre>
       <template #footer>
         <el-button @click="copy">复制</el-button>
@@ -112,9 +177,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
+import { onSitesChanged } from '../caseStore'
 
 const sites = ref([])
 const loading = ref(false)
@@ -122,16 +188,87 @@ const edit = reactive({ visible: false, id: null, saving: false })
 const form = reactive({})
 const token = reactive({ visible: false, siteId: '', value: '' })
 const tools = reactive({ visible: false, site: '', list: [] })
+const pending = ref([])
+const enroll = reactive({ visible: false, row: null, code: '', mode: 'new', name: '', siteId: '', existingId: null, saving: false })
+const now = ref(Date.now())
+const enrollTarget = computed(() => sites.value.find(s => s.state.id === enroll.existingId))
 
 const tokenSnippet = computed(() =>
-  `"siteId": "${token.siteId}",\n"token": "${token.value}",\n"cloudUrl": "${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/executor"`)
+  `"token": "${token.value}",\n"cloudUrl": "${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/executor"`)
 
-async function load() {
-  loading.value = true
+async function loadPending() {
+  try {
+    pending.value = await api.get('/api/admin/executors/pending')
+    now.value = Date.now()
+  } catch {
+    // 轮询失败不打扰，下次再试。
+  }
+}
+
+function since(t) {
+  const s = Math.max(0, Math.round((now.value - new Date(t).getTime()) / 1000))
+  return s < 60 ? `${s} 秒` : s < 3600 ? `${Math.floor(s / 60)} 分钟` : `${Math.floor(s / 3600)} 小时`
+}
+
+/** 用主机名猜一个站点标识，管理员可以改。 */
+function guessSiteId(hostname) {
+  const id = (hostname || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
+  return id && !sites.value.some(s => s.state.siteId.toLowerCase() === id) ? id : ''
+}
+
+function openEnroll(row) {
+  Object.assign(enroll, {
+    visible: true, row, code: '', mode: 'new', name: '', siteId: guessSiteId(row.hostname), existingId: null, saving: false,
+  })
+}
+
+async function approve() {
+  const body = { pairingCode: enroll.code }
+  if (enroll.mode === 'existing') {
+    if (!enroll.existingId) return ElMessage.warning('请选择站点')
+    body.existingSiteId = enroll.existingId
+  } else {
+    Object.assign(body, { name: enroll.name, siteId: enroll.siteId })
+  }
+  enroll.saving = true
+  try {
+    const res = await api.post(`/api/admin/executors/pending/${enroll.row.id}/approve`, body)
+    enroll.visible = false
+    ElMessage.success(`已接入 ${res.name}，执行器几秒内会上线`)
+    await load() // 执行器保存令牌后重连，上线状态由推送刷新
+    if (res.created) {
+      // 新站点接着补充概况和代码仓库
+      const row = sites.value.find(s => s.state.id === res.id)
+      if (row) openEdit(row)
+    }
+  } catch (e) {
+    ElMessage.error(e.message)
+    loadPending()
+  } finally {
+    enroll.saving = false
+  }
+}
+
+async function reject(row) {
+  try {
+    await ElMessageBox.confirm(`拒绝后，${row.hostname}（${row.remoteIp}）上的执行器会停止运行。确定拒绝吗？`, '拒绝接入', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await api.post(`/api/admin/executors/pending/${row.id}/reject`)
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+  loadPending()
+}
+
+async function load({ silent = false } = {}) {
+  if (!silent) loading.value = true
   try {
     sites.value = await api.get('/api/admin/sites')
   } catch (e) {
-    ElMessage.error(e.message)
+    if (!silent) ElMessage.error(e.message)
   } finally {
     loading.value = false
   }
@@ -181,7 +318,7 @@ async function save() {
 
 async function resetToken(row) {
   try {
-    await ElMessageBox.confirm(`重置后，${row.state.name} 现场执行器的旧令牌立即失效，需要把新令牌填进 executor.json 并重启执行器。确定重置吗？`, '重置令牌', { type: 'warning' })
+    await ElMessageBox.confirm(`重置后，${row.state.name} 现场执行器的旧令牌立即失效。通过「接入」保存令牌的执行器会自动回到「待接入的执行器」，重新接入即可；令牌是手工写在 executor.json 里的，要改成新令牌。确定重置吗？`, '重置令牌', { type: 'warning' })
   } catch {
     return
   }
@@ -211,6 +348,39 @@ async function copyText(text) {
 
 const copy = () => copyText(tokenSnippet.value)
 
-onMounted(load)
+let timer = null
+let stopSites = null
+onMounted(() => {
+  // 执行器上线、离线、等待接入时云端会推送，收到就刷新；连上时会先推一次，相当于首次加载。
+  stopSites = onSitesChanged(() => {
+    load({ silent: true })
+    loadPending()
+  })
+  timer = setInterval(() => (now.value = Date.now()), 10000) // 只是让「已等待」的时间走起来
+})
+onUnmounted(() => {
+  clearInterval(timer)
+  stopSites?.()
+})
 </script>
+
+<style scoped>
+.pending {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--el-color-primary-light-5);
+  border-radius: 8px;
+  background: var(--el-color-primary-light-9);
+}
+.pending-head {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.hint {
+  margin-bottom: 12px;
+}
+</style>
 

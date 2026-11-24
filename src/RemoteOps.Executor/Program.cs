@@ -45,7 +45,7 @@ Console.CancelKeyPress += (_, e) =>
     shutdown.Cancel();
 };
 
-Log.Info($"RemoteOps 执行器 {ExecutorClient.Version} 启动：站点 {options.SiteId}，台账设备 {inventory.Devices.Count} 台，" +
+Log.Info($"RemoteOps 执行器 {ExecutorClient.Version} 启动：站点 {(options.Token.Length == 0 ? "未接入" : options.SiteId)}，台账设备 {inventory.Devices.Count} 台，" +
          $"读文件范围：{(context.ReadDirs.Roots.Count == 0 ? "整台机器（敏感路径除外）" : context.ReadDirs.Roots.Count + " 个目录")}，业务库 {options.Databases.Count} 个");
 if (options.AllowChanges && !Environment.IsPrivilegedProcess)
 {

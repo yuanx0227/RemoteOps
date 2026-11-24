@@ -138,6 +138,15 @@ public sealed class CaseService(
             .SetProperty(c => c.CloseNote, note));
         await changes.ExpireCaseAsync(caseId);
         await EmitAsync(caseId, CaseEventKind.Closed, new { userId, rating, failureReason, rootCause, note });
+        try
+        {
+            await memory.RateCaseAsync(caseId, rating, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "按 case {CaseId} 的结案评价给记忆计分失败", caseId);
+        }
+
         if (rating is CaseRating.Wrong or CaseRating.Partial && !string.IsNullOrWhiteSpace(rootCause))
         {
             LearnFromRootCauseInBackground(caseId, userId, rootCause);
@@ -203,7 +212,8 @@ public sealed class CaseService(
 
     /// <summary>
     /// 答错或部分对时，运维填的真实根因最有价值：后台让模型从中提炼一条以后用得上的规则存成记忆。
-    /// 只是这一次的偶发故障（某个网关断电之类）提炼不出规则时不记。失败只记日志。
+    /// 只是这一次的偶发故障（某个网关断电之类）提炼不出规则时不记。
+    /// 有相近的已有记忆时，再让模型决定新增、并进已有的、替换已有的还是放弃。失败只记日志。
     /// </summary>
     private void LearnFromRootCauseInBackground(long caseId, int userId, string rootCause) => _ = Task.Run(async () =>
     {
@@ -224,9 +234,36 @@ public sealed class CaseService(
                 return;
             }
 
-            Memory m = await memory.AddAsync(lesson.Title, lesson.Content, lesson.SiteOnly ? @case.SiteId : null,
-                new MemoryActor(MemorySource.RootCause, caseId, userId, "结案时从真实根因提炼"), CancellationToken.None);
-            await EmitAsync(caseId, CaseEventKind.Memory, new { id = m.Id, content = m.Content, siteOnly = m.SiteId is not null });
+            List<Memory> similar = await memory.FindSimilarAsync(lesson.Title, lesson.Content, @case.SiteId, 3, CancellationToken.None);
+            LessonDecision decision = similar.Count == 0
+                ? new LessonDecision(LessonAction.Add)
+                : await LessonExtractor.DecideAsync(llm, LlmFor(@case.Site!).ForSmallTask(60), lesson, similar, CancellationToken.None);
+            if (decision.Action == LessonAction.Skip)
+            {
+                return;
+            }
+
+            Memory m;
+            if (decision.Action == LessonAction.Add)
+            {
+                m = await memory.AddAsync(lesson.Title, lesson.Content, lesson.SiteOnly ? @case.SiteId : null,
+                    new MemoryActor(MemorySource.RootCause, caseId, userId, "结案时从真实根因提炼"), CancellationToken.None);
+            }
+            else
+            {
+                Memory target = similar.First(x => x.Id == decision.TargetId);
+                string reason = decision.Action == LessonAction.Merge ? "结案时从真实根因提炼，补充进已有记忆" : "结案时从真实根因提炼，更正已有记忆";
+                m = await memory.UpdateAsync(target.Id, decision.Title, decision.Content, target.SiteId,
+                    new MemoryActor(MemorySource.RootCause, caseId, userId, reason), null, CancellationToken.None);
+            }
+
+            await EmitAsync(caseId, CaseEventKind.Memory, new
+            {
+                id = m.Id,
+                content = m.Content,
+                siteOnly = m.SiteId is not null,
+                updated = decision.Action != LessonAction.Add,
+            });
         }
         catch (Exception ex)
         {
@@ -349,27 +386,7 @@ public sealed class CaseService(
         }
     }
 
-    private LlmOptions LlmFor(Site site)
-    {
-        LlmOptions global = options.Llm;
-        if (string.IsNullOrWhiteSpace(site.LlmBaseUrl))
-        {
-            return global;
-        }
-
-        // 站点覆盖：没填的项沿用全局配置；Thinking / ReasoningEffort 填 "-" 表示不发送。
-        return new LlmOptions
-        {
-            BaseUrl = site.LlmBaseUrl,
-            Model = string.IsNullOrWhiteSpace(site.LlmModel) ? global.Model : site.LlmModel,
-            ApiKeyEnv = site.LlmApiKeyEnv ?? "",
-            Thinking = site.LlmThinking == "-" ? null : site.LlmThinking ?? global.Thinking,
-            ReasoningEffort = site.LlmReasoningEffort == "-" ? null : site.LlmReasoningEffort ?? global.ReasoningEffort,
-            MaxToolRounds = global.MaxToolRounds,
-            TimeoutSeconds = global.TimeoutSeconds,
-            ContextWindowTokens = global.ContextWindowTokens,
-        };
-    }
+    private LlmOptions LlmFor(Site site) => options.LlmFor(site);
 
     private Task EmitAsync(long caseId, string kind, object data) => events.EmitAsync(caseId, kind, data);
 

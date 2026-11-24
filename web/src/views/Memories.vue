@@ -8,7 +8,19 @@
       <el-button @click="openHistory(null)">变更记录</el-button>
       <el-button @click="startAdd">添加</el-button>
     </header>
-    <p class="intro muted">agent 在排查中积累的业务知识，由它自己记、自己改，不需要人工维护。常用的会直接带进提示词，其余只带标题、用到时再读。每次变更都有记录，记错了可以在变更记录里恢复。</p>
+    <p class="intro muted">agent 在排查中积累的业务知识，由它自己记、自己改、定期自己整理，不需要人工维护。常用的会直接带进提示词，其余只带标题、用到时再读；结案评价会给用到的记忆加减分。每次变更都有记录，记错了可以在变更记录里恢复。</p>
+
+    <div v-if="curationRows.length" class="curations">
+      <div v-for="row in curationRows" :key="row.site.id" class="curation muted">
+        <span>{{ curationRows.length > 1 ? `${row.site.name}：` : '' }}自动整理</span>
+        <template v-if="row.last">
+          <span>{{ formatTime(row.last.time) }}</span>
+          <span>· {{ row.last.summary }}</span>
+        </template>
+        <span v-else>还没有进行过</span>
+        <el-button size="small" text :loading="curating === row.site.id" @click="curate(row.site)">立即整理</el-button>
+      </div>
+    </div>
 
     <el-input v-model="keyword" placeholder="搜索" clearable class="search" />
 
@@ -52,6 +64,8 @@
             <span v-if="m.createdBy">· {{ m.createdBy }}</span>
             <span>· {{ formatDate(m.updatedAt) }}</span>
             <span v-if="m.hitCount">· 读过 {{ m.hitCount }} 次</span>
+            <span v-if="m.helpful">· 帮上忙 {{ m.helpful }} 次</span>
+            <span v-if="m.harmful" :class="{ doubtful: m.harmful > m.helpful }">· 答错 {{ m.harmful }} 次</span>
             <span class="spacer" />
             <button class="icon-button small" type="button" title="变更记录" aria-label="变更记录" @click="openHistory(m)"><el-icon><Clock /></el-icon></button>
             <button class="icon-button small" type="button" title="修改" aria-label="修改" @click="startEdit(m)"><el-icon><EditPen /></el-icon></button>
@@ -112,6 +126,12 @@ const historyFor = ref(null)
 const historyLoading = ref(false)
 const revisions = ref([])
 const restoring = ref(null)
+const curations = ref([])
+const curating = ref(null)
+
+/** 每个站点最近一次自动整理（站点能看到的记忆 = 全局 + 该站点）。 */
+const curationRows = computed(() =>
+  sites.value.map((s) => ({ site: s, last: curations.value.find((c) => c.site.id === s.id) })))
 
 const filtered = computed(() => {
   const k = keyword.value.trim().toLowerCase()
@@ -119,7 +139,7 @@ const filtered = computed(() => {
   return list.value.filter((m) => m.content.toLowerCase().includes(k) || (m.title || '').toLowerCase().includes(k) || (m.site?.name || '全局').toLowerCase().includes(k))
 })
 
-const sources = { agent: '排查中记下', rootcause: '结案根因提炼', manual: '手动添加' }
+const sources = { agent: '排查中记下', rootcause: '结案根因提炼', manual: '手动添加', curator: '自动整理' }
 const sourceText = (m) => sources[m.source] || m.source
 const actionText = { create: '新增', update: '修改', delete: '删除', restore: '恢复' }
 
@@ -216,9 +236,27 @@ async function restore(r) {
   }
 }
 
+async function loadCurations() {
+  curations.value = await api.get('/api/memories/curations').catch(() => [])
+}
+
+async function curate(site) {
+  curating.value = site.id
+  try {
+    const r = await api.post(`/api/memories/curate?siteId=${site.id}`, {})
+    ElMessage.success(`整理完成：${r.summary}`)
+    await Promise.all([load(), loadCurations()])
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    curating.value = null
+  }
+}
+
 onMounted(async () => {
   sites.value = await api.get('/api/sites').catch(() => [])
   load()
+  loadCurations()
 })
 </script>
 
@@ -247,6 +285,19 @@ onMounted(async () => {
 }
 .search {
   margin-bottom: 12px;
+}
+.curations {
+  margin: -6px 0 12px;
+}
+.curation {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  font-size: 13px;
+}
+.doubtful {
+  color: var(--el-color-danger);
 }
 .list {
   min-height: 120px;

@@ -8,7 +8,7 @@ namespace RemoteOps.Executor;
 /// <summary>主动连接云端（只出站），断线后指数退避重连，接收工具调用并返回结果。</summary>
 public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registry)
 {
-    public const string Version = "0.3.0";
+    public const string Version = "0.4.0";
 
     public async Task RunAsync(CancellationToken ct)
     {
@@ -17,8 +17,19 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
         {
             try
             {
-                bool served = await ConnectAndServeAsync(ct);
-                if (served)
+                Outcome outcome = await ConnectAndServeAsync(ct);
+                if (outcome == Outcome.Stop)
+                {
+                    break;
+                }
+
+                if (outcome == Outcome.ReconnectNow)
+                {
+                    delay = TimeSpan.FromSeconds(2);
+                    continue;
+                }
+
+                if (outcome == Outcome.Served)
                 {
                     delay = TimeSpan.FromSeconds(2);
                 }
@@ -53,8 +64,20 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
         Log.Info("执行器已停止");
     }
 
-    /// <summary>连上并服务到断开为止。握手成功返回 true（用于重置退避时间）。</summary>
-    private async Task<bool> ConnectAndServeAsync(CancellationToken ct)
+    private enum Outcome
+    {
+        /// <summary>握手成功并服务到断开（重置退避时间）。</summary>
+        Served,
+
+        /// <summary>刚接入或令牌失效回到待接入，马上重连。</summary>
+        ReconnectNow,
+
+        /// <summary>管理员拒绝了接入，执行器停止。</summary>
+        Stop,
+    }
+
+    /// <summary>连上并服务到断开为止。</summary>
+    private async Task<Outcome> ConnectAndServeAsync(CancellationToken ct)
     {
         using var socket = new ClientWebSocket();
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
@@ -65,8 +88,9 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
         await channel.SendAsync(new Envelope
         {
             Type = MessageTypes.Hello,
-            SiteId = options.SiteId,
-            Token = options.Token,
+            SiteId = options.SiteId.Length == 0 ? null : options.SiteId,
+            Token = options.Token.Length == 0 ? null : options.Token, // 没有令牌：请求接入（docs/adr/0014）
+            Hostname = Environment.MachineName,
             ExecutorVersion = Version,
             Os = RuntimeInformation.OSDescription,
             Tools = registry.Definitions,
@@ -74,13 +98,34 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
         }, ct);
 
         Envelope? ack = await channel.ReceiveAsync(ct);
+        if (ack?.Type == MessageTypes.EnrollPending)
+        {
+            return await WaitForEnrollmentAsync(channel, ack, ct);
+        }
+
+        if (ack?.Type == MessageTypes.Unauthorized && options.TokenFromIdentity)
+        {
+            await channel.CloseAsync("rejected");
+            Log.Warn("接入时保存的令牌已经失效（站点被删除或令牌被重置），重新进入待接入");
+            options.ClearIdentity();
+            return Outcome.ReconnectNow;
+        }
+
         if (ack?.Type != MessageTypes.HelloAck)
         {
             await channel.CloseAsync("rejected");
-            throw new InvalidOperationException("云端拒绝连接：" + (ack?.Message ?? "没有响应"));
+            string hint = ack?.Type == MessageTypes.Unauthorized
+                ? "。请检查 executor.json 里的 token；也可以把 token 清空，改为在 Web 端「站点管理」里接入"
+                : "";
+            throw new InvalidOperationException("云端拒绝连接：" + (ack?.Message ?? "没有响应") + hint);
         }
 
-        Log.Info($"已连接云端，站点 {options.SiteId}，声明工具 {registry.Definitions.Count} 个");
+        if (!string.IsNullOrEmpty(ack.SiteId))
+        {
+            options.SiteId = ack.SiteId;
+        }
+
+        Log.Info($"已连接云端，站点 {ack.Message ?? options.SiteId}（{options.SiteId}），声明工具 {registry.Definitions.Count} 个");
 
         using var slots = new SemaphoreSlim(options.MaxConcurrentCalls);
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -126,7 +171,47 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
             await channel.CloseAsync("bye");
         }
 
-        return true;
+        return Outcome.Served;
+    }
+
+    /// <summary>显示配对码，等管理员在 Web 端接入或拒绝。接入后保存令牌并马上用它重连。</summary>
+    private async Task<Outcome> WaitForEnrollmentAsync(WsChannel channel, Envelope pending, CancellationToken ct)
+    {
+        string code = pending.PairingCode ?? "";
+        string shown = code.Length == 6 ? $"{code[..3]} {code[3..]}" : code;
+        Log.Info("==================================================================");
+        Log.Info("  执行器还没有接入站点。请管理员在 Web 端「站点管理」→「待接入的执行器」");
+        Log.Info($"  里找到 {Environment.MachineName}，点「接入」，输入配对码：  {shown}");
+        Log.Info("  （接入前云端不会调用这台机器上的任何工具）");
+        Log.Info("==================================================================");
+
+        try
+        {
+            while (true)
+            {
+                Envelope? message = await channel.ReceiveAsync(ct);
+                switch (message?.Type)
+                {
+                    case null:
+                        Log.Warn("云端关闭了连接，重连后会显示新的配对码");
+                        return Outcome.Served;
+                    case MessageTypes.Enrolled when !string.IsNullOrEmpty(message.Token):
+                        options.SaveIdentity(message.SiteId ?? "", message.Token);
+                        Log.Info($"已接入站点 {message.Message}（{message.SiteId}），令牌保存在 {options.IdentityFile}，以后启动不用再接入");
+                        return Outcome.ReconnectNow;
+                    case MessageTypes.EnrollRejected:
+                        Log.Warn($"{message.Message}，执行器停止。要重新申请接入，再运行一次执行器即可");
+                        return Outcome.Stop;
+                    case MessageTypes.Error:
+                        Log.Warn("云端报错：" + message.Message);
+                        break;
+                }
+            }
+        }
+        finally
+        {
+            await channel.CloseAsync("bye");
+        }
     }
 
     private async Task HandleCallAsync(WsChannel channel, Envelope call, SemaphoreSlim slots, CancellationToken ct)

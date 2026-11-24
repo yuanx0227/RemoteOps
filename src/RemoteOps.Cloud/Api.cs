@@ -21,6 +21,9 @@ public sealed record SiteRequest(
     string? RepoType, string? RepoUrl, string? RepoBranch, string? TagPattern, string? DocsPath,
     string? LlmBaseUrl, string? LlmModel, string? LlmApiKeyEnv, string? LlmThinking, string? LlmReasoningEffort);
 
+/// <summary>接入一个待接入的执行器：ExistingSiteId 有值时绑定到已有站点（会更换它的令牌），否则用 SiteId、Name 新建站点。</summary>
+public sealed record EnrollRequest(string? PairingCode, int? ExistingSiteId, string? SiteId, string? Name);
+
 public sealed record MemoryRequest(string? Title, string Content, int? SiteId);
 
 public sealed record UserRequest(string? Username, string DisplayName, string? Password, bool IsAdmin, bool Disabled, List<int>? SiteIds);
@@ -51,6 +54,7 @@ public static class Api
 
         RouteGroupBuilder user = api.MapGroup("").RequireAuthorization();
         user.MapGet("/sites", ListSites);
+        user.MapGet("/sites/stream", StreamSites);
         user.MapGet("/sites/{id:int}/tools", SiteTools);
         user.MapGet("/cases", ListCases);
         user.MapPost("/cases", CreateCase);
@@ -72,12 +76,17 @@ public static class Api
         user.MapDelete("/memories/{id:long}", DeleteMemory);
         user.MapGet("/memories/revisions", ListMemoryRevisions);
         user.MapPost("/memories/revisions/{id:long}/restore", RestoreMemory);
+        user.MapGet("/memories/curations", ListCurations);
+        user.MapPost("/memories/curate", CurateMemories);
 
         RouteGroupBuilder admin = api.MapGroup("/admin").RequireAuthorization("admin");
         admin.MapGet("/sites", AdminListSites);
         admin.MapPost("/sites", CreateSite);
         admin.MapPut("/sites/{id:int}", UpdateSite);
         admin.MapPost("/sites/{id:int}/token", ResetToken);
+        admin.MapGet("/executors/pending", ListPendingExecutors);
+        admin.MapPost("/executors/pending/{id}/approve", ApproveExecutor);
+        admin.MapPost("/executors/pending/{id}/reject", RejectExecutor);
         admin.MapGet("/users", ListUsers);
         admin.MapPost("/users", CreateUser);
         admin.MapPut("/users/{id:int}", UpdateUser);
@@ -161,6 +170,8 @@ public static class Api
                 m.Content,
                 m.HitCount,
                 m.LastUsedAt,
+                m.Helpful,
+                m.Harmful,
                 site = m.Site == null ? null : new { m.Site.Id, m.Site.Name },
                 m.Source,
                 m.CaseId,
@@ -285,6 +296,41 @@ public static class Api
         {
             return Results.BadRequest(new { message = ex.Message });
         }
+    }
+
+    /// <summary>每个能看到的站点最近一次自动整理的结果。</summary>
+    private static async Task<IResult> ListCurations(ClaimsPrincipal p, AppDb db)
+    {
+        CurrentUser me = CurrentUser.From(p);
+        IQueryable<int> visible = VisibleSites(db, me).Select(s => s.Id);
+        var list = await db.MemoryCurations
+            .Where(c => visible.Contains(c.SiteId)
+                && c.Id == db.MemoryCurations.Where(x => x.SiteId == c.SiteId).Max(x => x.Id))
+            .OrderByDescending(c => c.Time)
+            .Select(c => new
+            {
+                c.Id,
+                site = db.Sites.Where(s => s.Id == c.SiteId).Select(s => new { s.Id, s.Name }).First(),
+                c.Time,
+                c.Changes,
+                c.Summary,
+            })
+            .ToListAsync();
+        return Results.Ok(list);
+    }
+
+    /// <summary>立即整理某个站点能看到的记忆（平时由后台按需自动整理，不需要手动触发）。</summary>
+    private static async Task<IResult> CurateMemories(int siteId, ClaimsPrincipal p, AppDb db, MemoryCurator curator, CancellationToken ct)
+    {
+        if (!await VisibleSites(db, CurrentUser.From(p)).AnyAsync(s => s.Id == siteId, ct))
+        {
+            return Results.NotFound();
+        }
+
+        MemoryCuration c = (await curator.CurateAsync(siteId, force: true, ct))!;
+        return c is null
+            ? Results.Ok(new { changes = 0, summary = "没有记忆" })
+            : Results.Ok(new { c.Changes, c.Summary, c.Time });
     }
 
     private static async Task<bool> CanEditMemoryAsync(AppDb db, CurrentUser me, long id)
@@ -442,7 +488,8 @@ public static class Api
                 return Results.BadRequest(new { message = "站点标识已存在" });
             }
 
-            hub.Disconnect(site.SiteId); // 标识变了，旧连接作废，执行器要改配置后重连
+            // 在线连接是按旧标识登记的，断开让它重连；云端按令牌识别站点，执行器不用改配置。
+            hub.Disconnect(site.SiteId);
         }
 
         Apply(site, req);
@@ -464,6 +511,84 @@ public static class Api
         hub.Disconnect(site.SiteId);
         return Results.Ok(new { token });
     }
+
+    // ---------------- 执行器接入（docs/adr/0014） ----------------
+
+    private static IResult ListPendingExecutors(ExecutorHub hub) =>
+        Results.Ok(hub.ListPending().Select(x => new
+        {
+            x.Id,
+            x.Hostname,
+            x.RemoteIp,
+            x.Os,
+            x.Version,
+            x.ProductVersion,
+            x.ConnectedAt,
+        }));
+
+    private static async Task<IResult> ApproveExecutor(
+        string id, EnrollRequest req, ClaimsPrincipal p, AppDb db, ExecutorHub hub, ILogger<ExecutorHub> logger)
+    {
+        if (hub.CheckPairingCode(id, req.PairingCode) is { } codeError)
+        {
+            return Results.BadRequest(new { message = codeError });
+        }
+
+        string token = Secrets.NewToken();
+        Site? site;
+        bool created = false;
+        if (req.ExistingSiteId is int existingId)
+        {
+            site = await db.Sites.FindAsync(existingId);
+            if (site is null)
+            {
+                return Results.NotFound(new { message = "站点不存在" });
+            }
+
+            // 先存令牌再下发：执行器收到后会马上用它重连。原来的执行器（如果有）随之失效。
+            site.TokenHash = Secrets.HashToken(token);
+            await db.SaveChangesAsync();
+            hub.Disconnect(site.SiteId);
+        }
+        else
+        {
+            var siteReq = new SiteRequest(req.SiteId ?? "", req.Name ?? "", null, null, null, null, null, null, null, null, null, null, null, null);
+            if (Validate(siteReq) is { } error)
+            {
+                return Results.BadRequest(new { message = error });
+            }
+
+            if (await db.Sites.AnyAsync(s => s.SiteId == siteReq.SiteId.Trim()))
+            {
+                return Results.BadRequest(new { message = "站点标识已存在" });
+            }
+
+            site = new Site { TokenHash = Secrets.HashToken(token) };
+            Apply(site, siteReq);
+            db.Sites.Add(site);
+            await db.SaveChangesAsync();
+            created = true;
+        }
+
+        if (!await hub.CompleteEnrollAsync(id, site, token, CancellationToken.None))
+        {
+            if (created)
+            {
+                db.Sites.Remove(site);
+                await db.SaveChangesAsync();
+                return Results.BadRequest(new { message = "执行器在接入前断开了，站点没有创建。等它重新出现在待接入列表里再接入" });
+            }
+
+            return Results.BadRequest(new { message = $"执行器在接入前断开了。{site.Name} 的令牌已经更换，等执行器重新出现在待接入列表里再接入一次" });
+        }
+
+        logger.LogInformation("{User} 把执行器接入了站点 {Name}（{SiteId}）{How}",
+            CurrentUser.From(p).Username, site.Name, site.SiteId, created ? "，新建站点" : "，更换了原有令牌");
+        return Results.Ok(new { site.Id, site.SiteId, site.Name, created });
+    }
+
+    private static async Task<IResult> RejectExecutor(string id, ExecutorHub hub) =>
+        await hub.RejectAsync(id) ? Results.Ok() : Results.NotFound(new { message = "这个执行器已经断开，或者已被处理" });
 
     // ---------------- 账号 ----------------
 
@@ -844,6 +969,47 @@ public static class Api
                 {
                     await http.Response.WriteAsync(": keep-alive\n\n", ct);
                 }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 浏览器关闭了页面。
+        }
+    }
+
+    /// <summary>
+    /// 执行器上线、离线、等待接入时推送一个 changed 事件（不带数据），Web 端收到后重新拉取站点列表，
+    /// 可见范围仍由列表接口决定。连上时先推一次，断线重连后也能拿到最新状态。
+    /// </summary>
+    private static async Task StreamSites(HttpContext http, ExecutorHub hub)
+    {
+        http.Response.Headers.ContentType = "text/event-stream";
+        http.Response.Headers.CacheControl = "no-cache";
+        http.Response.Headers["X-Accel-Buffering"] = "no";
+        CancellationToken ct = http.RequestAborted;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                Task changed = hub.Changed;
+                await http.Response.WriteAsync("event: changed\ndata: {}\n\n", ct);
+                await http.Response.Body.FlushAsync(ct);
+                while (true)
+                {
+                    try
+                    {
+                        await changed.WaitAsync(TimeSpan.FromSeconds(15), ct);
+                        break;
+                    }
+                    catch (TimeoutException)
+                    {
+                        await http.Response.WriteAsync(": keep-alive\n\n", ct);
+                        await http.Response.Body.FlushAsync(ct);
+                    }
+                }
+
+                // 合并短时间内的连续变化（例如接入时的离开待接入 + 上线），少触发几次刷新。
+                await Task.Delay(300, ct);
             }
         }
         catch (OperationCanceledException)

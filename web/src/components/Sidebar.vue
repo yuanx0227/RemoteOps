@@ -138,7 +138,7 @@ import {
   ArrowLeft, ArrowRight, Box, Check, Collection, DataAnalysis, Delete, EditPen, FolderOpened, MoreFilled, Operation, Plus, Search, Setting,
 } from '@element-plus/icons-vue'
 import { api, session } from '../api'
-import { archiveCase, caseStore, deleteCase, groupByDate, groupBySite, loadCases, loadSites } from '../caseStore'
+import { archiveCase, caseStore, deleteCase, groupByDate, groupBySite, loadCases, loadSites, onSitesChanged } from '../caseStore'
 import { closeDrawer, shell, toggleSidebar } from '../shell'
 import ThemeSwitch from './ThemeSwitch.vue'
 
@@ -147,6 +147,7 @@ const router = useRouter()
 const keyword = ref('')
 const pwd = reactive({ visible: false, old: '', new1: '', new2: '' })
 let timer = null
+let stopSites = null
 
 const filtering = computed(() => !!(caseStore.filter.status || caseStore.filter.siteId || caseStore.filter.mine))
 // 搜索只在已加载的记录里按标题和站点名过滤（列表最多 200 条），不用再请求后端。
@@ -254,13 +255,17 @@ async function changePassword() {
 }
 
 onMounted(async () => {
-  loadSites().catch(() => {})
+  // 站点的在线状态（新建排查、对话页上的圆点）跟着执行器上线、离线实时刷新；连上时会先推一次，相当于首次加载。
+  stopSites = onSitesChanged(() => loadSites().catch(() => {}))
   await reload()
   // 列表里的「排查中」状态靠定时刷新；当前打开的 case 有自己的实时推送。
   timer = setInterval(() => loadCases({ silent: true }).catch(() => {}), 15000)
 })
 
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  stopSites?.()
+})
 </script>
 
 <style scoped>

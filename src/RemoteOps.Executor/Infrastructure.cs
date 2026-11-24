@@ -28,7 +28,9 @@ public sealed class ExecutorContext
         Options = options;
         Inventory = inventory;
         Runner = new CommandRunner(TimeSpan.FromSeconds(options.CommandTimeoutSeconds));
-        ReadDirs = new PathGuard(options.AllowedReadDirs, options.DeniedReadDirs.Append(options.ConfigFile ?? ""));
+        // 执行器配置和接入令牌（identity.json）里有令牌和密码，始终禁止读取。
+        ReadDirs = new PathGuard(options.AllowedReadDirs,
+            options.DeniedReadDirs.Append(options.ConfigFile ?? "").Append(options.IdentityFile ?? ""));
         Databases = new DatabaseCatalog(options);
         FileEncoding = Encoding.GetEncoding(options.FileEncoding);
     }

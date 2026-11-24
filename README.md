@@ -10,7 +10,7 @@
 
 - **只读为主**：agent 自己只能查看。唯一的变更是**启动、停止、重启服务**：agent 提出，运维在 Web 端确认后才执行（见下面「变更操作」和 ADR-0010）。其他变更只能写在「方案」里由运维执行。
 - 入口是 **Web 端**（账号密码登录，按站点授权）；企业微信、飞书以后再加。
-- 执行器用 `ws://` 加每站点令牌连接云端，**只能在内网、VPN 或测试环境用**；Web 端只对公司 IP 或 VPN 开放。
+- 执行器用 `ws://` 加每站点令牌连接云端，**只能在内网、VPN 或测试环境用**；Web 端只对公司 IP 或 VPN 开放。令牌不用手工配置：执行器第一次运行时显示配对码，管理员在 Web 端输入配对码接入（ADR-0014）。
 - 暂不做：多执行器、mTLS、注册成系统服务、远程升级、燃料业务包（见 ADR-0002、0004 的「推迟」）。
 
 ## 目录结构
@@ -79,7 +79,7 @@ dotnet run --project src/RemoteOps.ModbusSim
 dotnet run --project src/RemoteOps.Executor
 ```
 
-云端日志会显示「站点上线：A厂」。示例站点 A厂 是从 `appsettings.json` 导入的，令牌是 `change-me-site-a`；正式使用前在「站点管理」里重置令牌。
+第一次运行时执行器还没有令牌，窗口里会显示一个 6 位配对码。打开「站点管理」，在「待接入的执行器」里点「接入」，输入配对码，选「已有站点」→ 示例站点 A厂（从 `appsettings.json` 导入）。接入后云端日志会显示「站点上线：A厂」，令牌保存在执行器输出目录的 `identity.json`，以后启动不用再接入。
 
 **5. 在 Web 端排查**
 
@@ -97,18 +97,22 @@ dotnet test
 
 ## 接入一个真实站点
 
-1. **云端**：在「站点管理」里新建站点，记下只显示一次的令牌。填写站点概况；如果要让 agent 读源码，填写代码仓库（见下一节）。在「账号管理」里给运维分配这个站点。
-2. **发布执行器**：
+1. **发布执行器**（所有站点用同一个发布包）：
 
    ```bash
    dotnet publish src/RemoteOps.Executor -c Release -r linux-x64 --self-contained -o out/executor-linux
    dotnet publish src/RemoteOps.Executor -c Release -r win-x64   --self-contained -o out/executor-win
    ```
 
-   发布结果是一个压缩过的单文件程序（Windows 约 40MB、Linux 约 53MB）加上 `executor.json`、`devices.json`，现场不需要装 .NET。没有用裁剪来进一步缩小，原因见 `RemoteOps.Executor.csproj` 里的注释。
+   发布结果是一个压缩过的单文件程序（Windows 约 40MB、Linux 约 53MB）加上 `executor.json`、`devices.json`，现场不需要装 .NET。没有用裁剪来进一步缩小，原因见 `RemoteOps.Executor.csproj` 里的注释。把发布包里 `executor.json` 的 `cloudUrl` 改成云端的实际地址，这一步所有站点只做一次。
 
-3. **修改现场的 `executor.json`**（这就是本地策略，云端改不了）：
-   - `siteId`、`token`、`cloudUrl`
+2. **在现场运行执行器，在 Web 端接入**（ADR-0014）：执行器窗口会显示一个 6 位配对码。管理员打开「站点管理」，在「待接入的执行器」里按主机名和 IP 找到它，点「接入」，输入配对码，选「新建站点」（填名称）或绑定到已有站点。云端把令牌下发给执行器，保存在同目录的 `identity.json`，执行器马上上线，以后启动不用再接入。不用再抄令牌、改 `siteId`；在 Web 端改站点标识也不影响现场（云端按令牌识别站点）。
+   - 新建的站点接着填写站点概况；如果要让 agent 读源码，填写代码仓库（见下一节）。在「账号管理」里给运维分配这个站点。
+   - 换机器或重装时，在新机器上运行执行器，接入时选「已有站点」：会更换这个站点的令牌，原来的执行器随之失效。
+   - 在「站点管理」里重置令牌后，用接入得到令牌的执行器会自动回到「待接入的执行器」，重新接入即可。
+   - 也可以照旧手工配置：在「站点管理」新建站点得到令牌，填进 `executor.json` 的 `token`。填了就优先用它，令牌错误时只报错，不会回到待接入。
+
+3. **按需修改现场的 `executor.json`**（这就是本地策略，云端改不了；不改也能用）：
    - `allowedReadDirs`（可选）：不配置时 agent 可以读整台机器的文件（敏感路径除外）；配置了就只能读这些目录，给要求严格的站点用
    - `deniedReadDirs`（可选）：在内置黑名单之外，再禁止读取的目录或文件
    - `productVersionFile` 或 `productVersionAssembly`：现场产品版本号的来源，云端据此读取对应版本的源码
@@ -135,11 +139,13 @@ dotnet test
 
 记忆按渐进式披露放进提示词（ADR-0011）：每条记忆有一行「什么时候用得上」的标题，提示词里只放标题索引，agent 判断相关时用 `memory_read` 读正文；读得最多的几条直接带正文。记忆由 agent 自己维护（取证和记忆冲突时直接改正），不需要人工整理；每次变更都有记录，在「记忆」页的变更记录里可以恢复任意版本。长度上限是 `appsettings.json` 的 `MaxMemoryChars`（总长度）和 `MemoryCoreChars`（常用记忆正文）。
 
+记忆质量也由系统自己维护（ADR-0013）：结案评价会给这个 case 读过的记忆加减分，答错多的排到后面并提示 agent 先核实；写入前先找相近的记忆，由模型决定新增、合并、替换还是放弃；后台按需自动整理，合并重复的、补写标题、清理答错多或长期没用的，改动同样记在变更记录里。触发整理的变更次数是 `MemoryCurateAfterChanges`（默认 10）。
+
 ## 变更操作（ADR-0010）
 
 agent 查到「服务停了」这类问题、或者运维让它启动 / 重启服务时，它会提出操作，运维确认后由执行器执行，再由 agent 用只读工具验证是否恢复。
 
-专用工具做不到的变更（例如结束并重新拉起一个不是服务的程序），agent 可以用 `run_command` 写一条完整命令提出来（ADR-0012），确认框里原样显示命令，同样要运维确认后才执行。
+专用工具做不到的变更（例如结束并重新拉起一个不是服务的程序）、只读工具查不到的信息（例如 `ipconfig`），agent 可以用 `run_command` 写一条完整命令提出来（ADR-0012），确认框里原样显示命令，同样要运维确认后才执行。
 
 **流程**：agent 调用 `service_control` → 云端只记一条「变更请求」，对话里出现确认框（做什么、理由）→ 运维点「允许执行」→ 云端把调用连同确认人下发 → 执行器执行，3 秒后查一次服务状态 → 结果回到对话，agent 自动开一轮验证。点「拒绝」或 30 分钟没人处理（`ChangeRequestTtlMinutes`），请求作废，下次提问时 agent 会知道。
 
@@ -175,7 +181,7 @@ agent 查到「服务停了」这类问题、或者运维让它启动 / 重启�
 | `db_query` | 执行一条 SELECT | 语句检查：单条 SELECT/WITH，禁止写操作、加锁、危险函数、禁止的表；限制行数和超时 |
 | `db_template` | 执行研发写好的查询模板 | 参数化查询 |
 | `service_control` | **变更**：启动、停止、重启服务 | 必须带运维在 Web 端的确认；服务名白名单字符校验；`allowChanges: false` 时不提供 |
-| `run_command` | **变更**：执行一条命令（Windows PowerShell / `/bin/sh`），用于专用工具做不到的变更 | 必须带运维在 Web 端的确认，确认框原样显示命令；命令内容不校验；超时 `changeTimeoutSeconds`；`allowChanges` 或 `allowShell` 为 `false` 时不提供 |
+| `run_command` | **变更**：执行一条命令（Windows PowerShell / `/bin/sh`），用于专用工具做不到的变更，或查看只读工具查不到的信息 | 必须带运维在 Web 端的确认，确认框原样显示命令；命令内容不校验；超时 `changeTimeoutSeconds`；`allowChanges` 或 `allowShell` 为 `false` 时不提供 |
 
 **云端工具**（由云端执行）
 

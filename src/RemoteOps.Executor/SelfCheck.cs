@@ -15,7 +15,7 @@ public static class SelfCheck
     {
         int failures = 0;
         Console.WriteLine($"RemoteOps 执行器 {ExecutorClient.Version} 自检（不连接云端）");
-        Console.WriteLine($"站点：{options.SiteId}，云端：{options.CloudUrl}");
+        Console.WriteLine($"站点：{(options.Token.Length == 0 ? "未接入（正常运行后在 Web 端「站点管理」里接入）" : options.SiteId)}，云端：{options.CloudUrl}");
         Console.WriteLine($"工具：{string.Join("、", registry.Definitions.Select(d => d.Name))}");
         Console.WriteLine();
 

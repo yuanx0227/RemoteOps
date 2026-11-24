@@ -7,14 +7,28 @@ namespace RemoteOps.Executor;
 /// <summary>执行器配置，对应 executor.json。这里的内容就是本地策略：只能在现场修改，云端改不了。</summary>
 public sealed class ExecutorOptions
 {
-    /// <summary>站点 ID，必须和云端登记的站点一致。</summary>
+    /// <summary>
+    /// 站点 ID，只用于日志：云端按令牌识别站点，连上后会告诉执行器它属于哪个站点。
+    /// 和 <see cref="Token"/> 一样可以留空，留空时执行器进入待接入（docs/adr/0014）。
+    /// </summary>
     public string SiteId { get; set; } = "";
 
     /// <summary>云端 WebSocket 地址。原型用 ws://，正式部署改成 wss://。</summary>
     public string CloudUrl { get; set; } = "ws://127.0.0.1:5080/ws/executor";
 
-    /// <summary>站点令牌，在云端 Web 端创建站点时生成。</summary>
+    /// <summary>
+    /// 站点令牌。留空时执行器连上云端后进入待接入，管理员在 Web 端输入配对码接入后，
+    /// 云端下发的令牌保存在 <see cref="IdentityFile"/>，以后启动直接用它。这里填了就优先用这里的。
+    /// </summary>
     public string Token { get; set; } = "";
+
+    /// <summary>接入后保存站点和令牌的文件（executor.json 同目录的 identity.json），始终禁止 agent 读取。</summary>
+    [JsonIgnore]
+    public string? IdentityFile { get; private set; }
+
+    /// <summary>当前的令牌来自 identity.json（接入得到），而不是 executor.json 里手工填写的。</summary>
+    [JsonIgnore]
+    public bool TokenFromIdentity { get; private set; }
 
     /// <summary>
     /// 可选：只允许 agent 读这些目录（给要求严格的站点用）。不配置时可以读整台机器，内置的敏感路径黑名单除外（见 <see cref="PathGuard"/>）。
@@ -108,10 +122,12 @@ public sealed class ExecutorOptions
             ?? throw new InvalidDataException("执行器配置文件为空");
         options.BaseDir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? AppContext.BaseDirectory;
         options.ConfigFile = Path.GetFullPath(path);
-
-        if (string.IsNullOrWhiteSpace(options.SiteId) || string.IsNullOrWhiteSpace(options.Token))
+        options.IdentityFile = Path.Combine(options.BaseDir, "identity.json");
+        options.SiteId = options.SiteId.Trim();
+        options.Token = options.Token.Trim();
+        if (options.Token.Length == 0)
         {
-            throw new InvalidDataException("执行器配置缺少 siteId 或 token");
+            options.LoadIdentity();
         }
 
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -125,6 +141,87 @@ public sealed class ExecutorOptions
 
         return options;
     }
+
+    /// <summary>executor.json 没填令牌时，读取接入时保存的 identity.json。文件坏了就当没接入，重新接入会覆盖它。</summary>
+    private void LoadIdentity()
+    {
+        if (IdentityFile is null || !File.Exists(IdentityFile))
+        {
+            return;
+        }
+
+        try
+        {
+            var identity = JsonSerializer.Deserialize<ExecutorIdentity>(File.ReadAllText(IdentityFile), ProtocolJson.Options);
+            if (!string.IsNullOrWhiteSpace(identity?.Token))
+            {
+                Token = identity.Token.Trim();
+                SiteId = identity.SiteId.Trim();
+                TokenFromIdentity = true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            Log.Warn($"读取 {IdentityFile} 失败，按未接入处理：{ex.Message}");
+        }
+    }
+
+    /// <summary>保存接入得到的站点和令牌。写文件失败时只在这次运行里有效（重启后要重新接入），并给出提示。</summary>
+    public void SaveIdentity(string siteId, string token)
+    {
+        SiteId = siteId;
+        Token = token;
+        TokenFromIdentity = true;
+        if (IdentityFile is null)
+        {
+            return;
+        }
+
+        try
+        {
+            string json = JsonSerializer.Serialize(
+                new ExecutorIdentity { SiteId = siteId, Token = token, EnrolledAt = DateTimeOffset.Now },
+                new JsonSerializerOptions(ProtocolJson.Options) { WriteIndented = true });
+            string tmp = IdentityFile + ".tmp";
+            File.WriteAllText(tmp, json);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite); // 令牌只给执行器自己的账号读
+            }
+
+            File.Move(tmp, IdentityFile, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"保存 {IdentityFile} 失败，这次运行可以正常使用，但重启后要重新接入：{ex.Message}");
+        }
+    }
+
+    /// <summary>接入得到的令牌失效了（站点被删除或令牌被重置）：删掉 identity.json，回到待接入。</summary>
+    public void ClearIdentity()
+    {
+        Token = "";
+        TokenFromIdentity = false;
+        try
+        {
+            if (IdentityFile is not null)
+            {
+                File.Delete(IdentityFile);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"删除 {IdentityFile} 失败：{ex.Message}");
+        }
+    }
+}
+
+/// <summary>identity.json 的内容：接入时云端下发的站点和令牌。</summary>
+public sealed class ExecutorIdentity
+{
+    public string SiteId { get; set; } = "";
+    public string Token { get; set; } = "";
+    public DateTimeOffset EnrolledAt { get; set; }
 }
 
 public sealed class RedactionRule
