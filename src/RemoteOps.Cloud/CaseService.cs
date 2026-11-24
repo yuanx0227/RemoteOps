@@ -218,13 +218,14 @@ public sealed class CaseService(
             string? conclusion = await LastAnswerAsync(caseId);
             LessonDraft? lesson = await LessonExtractor.ExtractAsync(
                 llm, LlmFor(@case.Site!).ForSmallTask(60), @case.Title, conclusion, rootCause,
-                await memory.LoadForPromptAsync(@case.SiteId, CancellationToken.None), CancellationToken.None);
+                await memory.LoadAllTextAsync(@case.SiteId, CancellationToken.None), CancellationToken.None);
             if (lesson is null)
             {
                 return;
             }
 
-            Memory m = await memory.AddAsync(lesson.Content, lesson.SiteOnly ? @case.SiteId : null, MemorySource.RootCause, caseId, userId, CancellationToken.None);
+            Memory m = await memory.AddAsync(lesson.Title, lesson.Content, lesson.SiteOnly ? @case.SiteId : null,
+                new MemoryActor(MemorySource.RootCause, caseId, userId, "结案时从真实根因提炼"), CancellationToken.None);
             await EmitAsync(caseId, CaseEventKind.Memory, new { id = m.Id, content = m.Content, siteOnly = m.SiteId is not null });
         }
         catch (Exception ex)

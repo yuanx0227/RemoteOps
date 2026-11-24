@@ -230,7 +230,7 @@ const turns = computed(() => {
     }
     else if (e.kind === 'tool') {
       cur.steps.push(e)
-      if (e.data.name?.startsWith('memory_') && e.data.status === 'ok') cur.memories.push(e)
+      if (['memory_save', 'memory_update', 'memory_delete'].includes(e.data.name) && e.data.status === 'ok') cur.memories.push(e)
     }
     else if (e.kind === 'answer') cur.answer = e
     else if (e.kind === 'error') cur.error = e

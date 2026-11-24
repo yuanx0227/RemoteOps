@@ -21,7 +21,7 @@ public sealed record SiteRequest(
     string? RepoType, string? RepoUrl, string? RepoBranch, string? TagPattern, string? DocsPath,
     string? LlmBaseUrl, string? LlmModel, string? LlmApiKeyEnv, string? LlmThinking, string? LlmReasoningEffort);
 
-public sealed record MemoryRequest(string Content, int? SiteId);
+public sealed record MemoryRequest(string? Title, string Content, int? SiteId);
 
 public sealed record UserRequest(string? Username, string DisplayName, string? Password, bool IsAdmin, bool Disabled, List<int>? SiteIds);
 
@@ -70,6 +70,8 @@ public static class Api
         user.MapPost("/memories", CreateMemory);
         user.MapPut("/memories/{id:long}", UpdateMemory);
         user.MapDelete("/memories/{id:long}", DeleteMemory);
+        user.MapGet("/memories/revisions", ListMemoryRevisions);
+        user.MapPost("/memories/revisions/{id:long}/restore", RestoreMemory);
 
         RouteGroupBuilder admin = api.MapGroup("/admin").RequireAuthorization("admin");
         admin.MapGet("/sites", AdminListSites);
@@ -155,7 +157,10 @@ public static class Api
             .Select(m => new
             {
                 m.Id,
+                m.Title,
                 m.Content,
+                m.HitCount,
+                m.LastUsedAt,
                 site = m.Site == null ? null : new { m.Site.Id, m.Site.Name },
                 m.Source,
                 m.CaseId,
@@ -178,7 +183,7 @@ public static class Api
 
         try
         {
-            Memory m = await memory.AddAsync(req.Content, req.SiteId, MemorySource.Manual, null, me.Id, CancellationToken.None);
+            Memory m = await memory.AddAsync(req.Title, req.Content, req.SiteId, new MemoryActor(MemorySource.Manual, null, me.Id), CancellationToken.None);
             return Results.Ok(new { m.Id });
         }
         catch (CloudToolException ex)
@@ -202,7 +207,7 @@ public static class Api
 
         try
         {
-            await memory.UpdateAsync(id, req.Content, req.SiteId, me.Id, null, CancellationToken.None);
+            await memory.UpdateAsync(id, req.Title ?? "", req.Content, req.SiteId, new MemoryActor(MemorySource.Manual, null, me.Id), null, CancellationToken.None);
             return Results.Ok();
         }
         catch (CloudToolException ex)
@@ -218,8 +223,68 @@ public static class Api
             return Results.NotFound();
         }
 
-        await memory.DeleteAsync(id, null, CancellationToken.None);
+        CurrentUser me = CurrentUser.From(p);
+        await memory.DeleteAsync(id, new MemoryActor(MemorySource.Manual, null, me.Id), null, CancellationToken.None);
         return Results.Ok();
+    }
+
+    /// <summary>记忆的变更记录，最新的在前；memoryId 为空时列出所有能看到的（包括已删除的记忆）。</summary>
+    private static async Task<IResult> ListMemoryRevisions(long? memoryId, ClaimsPrincipal p, AppDb db)
+    {
+        CurrentUser me = CurrentUser.From(p);
+        IQueryable<int> visible = VisibleSites(db, me).Select(s => s.Id);
+        IQueryable<MemoryRevision> q = db.MemoryRevisions.Where(r => r.SiteId == null || visible.Contains(r.SiteId.Value));
+        if (memoryId is not null)
+        {
+            q = q.Where(r => r.MemoryId == memoryId);
+        }
+
+        var list = await q.OrderByDescending(r => r.Id).Take(200)
+            .Select(r => new
+            {
+                r.Id,
+                r.MemoryId,
+                r.Action,
+                r.Title,
+                r.Content,
+                site = db.Sites.Where(s => s.Id == r.SiteId).Select(s => new { s.Id, s.Name }).FirstOrDefault(),
+                r.Source,
+                r.Reason,
+                r.CaseId,
+                user = db.Users.Where(u => u.Id == r.UserId).Select(u => u.DisplayName).FirstOrDefault(),
+                r.Time,
+                exists = db.Memories.Any(m => m.Id == r.MemoryId),
+            })
+            .ToListAsync();
+        return Results.Ok(list);
+    }
+
+    private static async Task<IResult> RestoreMemory(long id, ClaimsPrincipal p, AppDb db, MemoryStore memory)
+    {
+        CurrentUser me = CurrentUser.From(p);
+        IQueryable<int> visible = VisibleSites(db, me).Select(s => s.Id);
+        MemoryRevision? rev = await db.MemoryRevisions.AsNoTracking()
+            .FirstOrDefaultAsync(r => r.Id == id && (r.SiteId == null || visible.Contains(r.SiteId.Value)));
+        if (rev is null)
+        {
+            return Results.NotFound();
+        }
+
+        // 记忆后来被改到了自己看不到的站点上，也不能回滚。
+        if (await db.Memories.AnyAsync(m => m.Id == rev.MemoryId) && !await CanEditMemoryAsync(db, me, rev.MemoryId))
+        {
+            return Results.NotFound();
+        }
+
+        try
+        {
+            Memory m = await memory.RestoreAsync(id, new MemoryActor(MemorySource.Manual, null, me.Id), CancellationToken.None);
+            return Results.Ok(new { m.Id });
+        }
+        catch (CloudToolException ex)
+        {
+            return Results.BadRequest(new { message = ex.Message });
+        }
     }
 
     private static async Task<bool> CanEditMemoryAsync(AppDb db, CurrentUser me, long id)

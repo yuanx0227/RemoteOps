@@ -15,8 +15,11 @@ public sealed class CloudOptions
     /// <summary>知识库放进提示词的最大字符数。</summary>
     public int MaxKnowledgeChars { get; set; } = 20000;
 
-    /// <summary>agent 的记忆放进提示词的最大字符数，超出时优先保留最近修改的。</summary>
+    /// <summary>agent 的记忆放进提示词的最大字符数（常用记忆的正文 + 其余记忆的标题索引），超出时先舍弃较少用到的。</summary>
     public int MaxMemoryChars { get; set; } = 12000;
+
+    /// <summary>其中常用记忆（读得最多的几条）直接放正文的字符数。</summary>
+    public int MemoryCoreChars { get; set; } = 3000;
 
     /// <summary>case 多久没有活动就自动关闭。</summary>
     public int CaseIdleHours { get; set; } = 24;

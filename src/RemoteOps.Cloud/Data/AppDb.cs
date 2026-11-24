@@ -135,7 +135,16 @@ public sealed class Memory
     public long Id { get; set; }
     public int? SiteId { get; set; }
     public Site? Site { get; set; }
+
+    /// <summary>一行「什么时候用得上」，放进提示词的记忆索引；正文由 agent 用 memory_read 按需读取。老数据可能为空。</summary>
+    public string Title { get; set; } = "";
+
     public string Content { get; set; } = "";
+
+    /// <summary>被 agent 用 memory_read 读过多少次（每轮排查最多算一次）。最常用的几条会把正文直接放进提示词。</summary>
+    public int HitCount { get; set; }
+
+    public DateTime? LastUsedAt { get; set; }
 
     /// <summary>agent（排查中记下）、rootcause（结案时从真实根因提炼）、manual（在 Web 端手动添加）。</summary>
     public string Source { get; set; } = MemorySource.Agent;
@@ -160,6 +169,38 @@ public static class MemorySource
     public const string Agent = "agent";
     public const string RootCause = "rootcause";
     public const string Manual = "manual";
+}
+
+public static class MemoryAction
+{
+    public const string Create = "create";
+    public const string Update = "update";
+    public const string Delete = "delete";
+    public const string Restore = "restore";
+}
+
+/// <summary>
+/// 记忆的一次变更（新增、修改、删除、回滚），保存变更后的内容（删除时是删除前的内容）。
+/// 记忆由模型自己维护，这张表用来追溯来源和回滚；记忆删了这里的记录还在，所以不建外键。
+/// </summary>
+public sealed class MemoryRevision
+{
+    public long Id { get; set; }
+    public long MemoryId { get; set; }
+    public string Action { get; set; } = MemoryAction.Create;
+    public int? SiteId { get; set; }
+    public string Title { get; set; } = "";
+    public string Content { get; set; } = "";
+
+    /// <summary>谁改的：agent、rootcause、manual（见 <see cref="MemorySource"/>）。</summary>
+    public string Source { get; set; } = MemorySource.Agent;
+
+    /// <summary>修改、删除的理由（agent 给出的，例如取证结果和记忆冲突）。</summary>
+    public string? Reason { get; set; }
+
+    public long? CaseId { get; set; }
+    public int? UserId { get; set; }
+    public DateTime Time { get; set; } = DateTime.UtcNow;
 }
 
 /// <summary>排查过程中的一条记录：提问、进度、工具调用、结论、错误、结案。也是审计记录。</summary>
@@ -259,6 +300,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
     public DbSet<Case> Cases => Set<Case>();
     public DbSet<CaseEvent> CaseEvents => Set<CaseEvent>();
     public DbSet<Memory> Memories => Set<Memory>();
+    public DbSet<MemoryRevision> MemoryRevisions => Set<MemoryRevision>();
     public DbSet<ChangeRequest> ChangeRequests => Set<ChangeRequest>();
 
     protected override void OnModelCreating(ModelBuilder b)
@@ -310,12 +352,23 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         {
             e.ToTable("memories");
             e.Property(x => x.Source).HasMaxLength(16);
+            e.Property(x => x.Title).HasMaxLength(MemoryStore.MaxTitleLength);
             e.HasIndex(x => x.SiteId);
             e.HasOne(x => x.Site).WithMany().HasForeignKey(x => x.SiteId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne(x => x.CreatedBy).WithMany().HasForeignKey(x => x.CreatedById).OnDelete(DeleteBehavior.SetNull);
             e.HasOne(x => x.UpdatedBy).WithMany().HasForeignKey(x => x.UpdatedById).OnDelete(DeleteBehavior.SetNull);
             // case 删除后记忆保留，只是不再能追溯来源。
             e.HasOne<Case>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        b.Entity<MemoryRevision>(e =>
+        {
+            e.ToTable("memory_revisions");
+            e.Property(x => x.Action).HasMaxLength(16);
+            e.Property(x => x.Source).HasMaxLength(16);
+            e.Property(x => x.Title).HasMaxLength(MemoryStore.MaxTitleLength);
+            e.HasIndex(x => new { x.MemoryId, x.Id });
+            e.HasIndex(x => x.Time);
         });
 
         b.Entity<ChangeRequest>(e =>

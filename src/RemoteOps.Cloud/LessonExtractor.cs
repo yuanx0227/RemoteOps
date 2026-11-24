@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 namespace RemoteOps.Cloud;
 
 /// <summary>从结案时运维填写的真实根因里提炼出的一条记忆。</summary>
-public sealed record LessonDraft(string Content, bool SiteOnly);
+public sealed record LessonDraft(string Title, string Content, bool SiteOnly);
 
 /// <summary>结案时 agent 没答对：让模型对照它的结论和真实根因，提炼一条以后用得上的规则。</summary>
 public static class LessonExtractor
@@ -14,7 +14,8 @@ public static class LessonExtractor
         请判断能否从中提炼出一条以后排查同类问题时用得上的规则，例如：某类现象的常见真实原因、某个数据实际在哪里、某个规则或编码的含义、排查时容易走错的方向。
         只是这一次的偶发情况（某台设备坏了、某根线松了），没有可推广的规则时，只输出：无
         已有记忆里已经包含同样的意思时，也只输出：无
-        否则只输出一行，格式为「全局：规则」或「站点：规则」。产品通用的规则用全局，只对这个站点成立的用站点。
+        否则只输出一行，格式为「全局：标题｜规则」或「站点：标题｜规则」。产品通用的规则用全局，只对这个站点成立的用站点。
+        标题用一句话说明以后什么情况下用得上这条规则，不超过 40 字，写具体的场景和对象，例如「称重数据不上传、排查采集网关时」。
         规则写成单独拿出来也能看懂的完整句子，不超过 200 字，不要包含密码、令牌，不要写这一次的时间和编号。
         """;
 
@@ -55,15 +56,35 @@ public static class LessonExtractor
             return null;
         }
 
-        string content = line[3..].Trim();
+        string body = line[3..].Trim();
+        string title = "";
+        int sep = body.IndexOfAny(new[] { '｜', '|' });
+        if (sep >= 0)
+        {
+            title = body[..sep].Trim();
+            body = body[(sep + 1)..].Trim();
+        }
+
         try
         {
-            return new LessonDraft(MemoryStore.Normalize(content), siteOnly);
+            string content = MemoryStore.Normalize(body);
+            return new LessonDraft(MemoryStore.NormalizeTitle(TitleOrFallback(title, content), content), content, siteOnly);
         }
         catch (CloudToolException)
         {
             return null;
         }
+    }
+
+    /// <summary>模型没给标题或标题太长时，用规则开头代替，不因为标题丢掉一条有用的规则。</summary>
+    private static string TitleOrFallback(string title, string content)
+    {
+        if (title.Length is > 0 and <= MemoryStore.MaxTitleLength)
+        {
+            return title;
+        }
+
+        return content.Length <= MemoryStore.InlineContentLength ? "" : content[..40] + "…";
     }
 
     private static string Shorten(string s, int max) => s.Length <= max ? s : s[..max] + "…";
