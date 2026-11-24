@@ -6,7 +6,12 @@ using RemoteOps.Executor.Tools;
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 try
 {
-    Console.OutputEncoding = Encoding.UTF8;
+    // Windows 控制台用 UTF-16：.NET 这时直接调 WriteConsoleW，不受控制台代码页影响。
+    // 设成 UTF-8 时，2012 R2 等老系统的控制台会把中文显示成乱码。
+    // 输出被重定向到文件或管道时仍用 UTF-8。
+    Console.OutputEncoding = OperatingSystem.IsWindows() && !Console.IsOutputRedirected
+        ? Encoding.Unicode
+        : Encoding.UTF8;
 }
 catch
 {

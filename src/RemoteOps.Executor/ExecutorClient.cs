@@ -41,7 +41,7 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
             }
             catch (Exception ex)
             {
-                Log.Warn($"连接异常：{ex.Message}");
+                Log.Warn($"连接异常：{DescribeChain(ex)}");
             }
 
             if (ct.IsCancellationRequested)
@@ -65,6 +65,25 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
         Log.Info("执行器已停止");
     }
 
+    /// <summary>
+    /// 把异常和内层异常的消息串起来。WebSocket 连不上时外层只有“Unable to connect to the remote server”，
+    /// 真正的原因（证书不受信任、TLS 握手失败、端口不通）在内层。
+    /// </summary>
+    private static string DescribeChain(Exception ex)
+    {
+        var parts = new List<string>();
+        for (Exception? e = ex; e is not null; e = e.InnerException)
+        {
+            string text = $"{e.Message} [{e.GetType().Name}]";
+            if (!parts.Contains(text))
+            {
+                parts.Add(text);
+            }
+        }
+
+        return string.Join(" → ", parts);
+    }
+
     private enum Outcome
     {
         /// <summary>握手成功并服务到断开（重置退避时间）。</summary>
@@ -82,8 +101,11 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
     {
         using var socket = new ClientWebSocket();
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+        var cloudUri = new Uri(options.CloudUrl);
+        socket.Options.RemoteCertificateValidationCallback =
+            (_, cert, _, errors) => CloudTls.Validate(cloudUri.Host, cert, errors);
         Log.Info($"正在连接 {options.CloudUrl}");
-        await socket.ConnectAsync(new Uri(options.CloudUrl), ct);
+        await socket.ConnectAsync(cloudUri, ct);
 
         var channel = new WsChannel(socket);
         await channel.SendAsync(new Envelope
