@@ -129,7 +129,7 @@ public sealed class ListFilesTool(ExecutorContext ctx) : ToolBase(
 
 public sealed class ReadFileTool(ExecutorContext ctx) : ToolBase(
     "read_file",
-    "读取允许目录内的文件（日志、配置文件等）。三种用法：" +
+    "读取允许目录内的文本文件（日志、配置文件等）。数据库数据文件请用数据库查询工具。三种用法：" +
     "1) 只给 path：返回文件末尾 lines 行，适合看日志；" +
     "2) 给 start_line：从该行开始返回 lines 行（带行号），读配置文件时用 start_line=1；" +
     "3) 给 keyword：在文件末尾 20MB 内搜索包含关键字的行，返回最后 lines 条匹配。",
@@ -138,10 +138,15 @@ public sealed class ReadFileTool(ExecutorContext ctx) : ToolBase(
         new Prop("lines", "integer", "返回行数，默认 100，最多 500"),
         new Prop("start_line", "integer", "从第几行开始读（从 1 开始，可选）"),
         new Prop("keyword", "string", "要搜索的关键字（可选，不区分大小写），例如 ERROR、Exception、timeout"),
-        new Prop("encoding", "string", "文件编码（可选），不传则使用执行器配置的默认编码", Enum: new[] { "utf-8", "gbk" })))
+        new Prop("encoding", "string", "无 BOM 时使用的文件编码（可选），不传则使用执行器配置的默认编码",
+            Enum: new[] { "utf-8", "gbk", "utf-16le", "utf-16be" })))
 {
     private const long PlainTailBytes = 2L * 1024 * 1024;
     private const long SearchTailBytes = 20L * 1024 * 1024;
+    private static readonly Encoding[] BomEncodings =
+        [Encoding.UTF32, new UTF32Encoding(bigEndian: true, byteOrderMark: true), Encoding.UTF8, Encoding.Unicode, Encoding.BigEndianUnicode];
+    private static readonly HashSet<string> SqlDataExtensions = new(StringComparer.OrdinalIgnoreCase)
+        { ".mdf", ".ndf", ".ldf" };
 
     public override async Task<string> ExecuteAsync(JsonObject args, CancellationToken ct)
     {
@@ -149,10 +154,12 @@ public sealed class ReadFileTool(ExecutorContext ctx) : ToolBase(
         int lines = Args.Int(args, "lines", 100, 1, 500);
         int? startLine = Args.OptionalInt(args, "start_line", 1, int.MaxValue);
         string? keyword = Args.Str(args, "keyword");
-        Encoding encoding = Args.OneOf(args, "encoding", "default", "default", "utf-8", "gbk") switch
+        Encoding encoding = Args.OneOf(args, "encoding", "default", "default", "utf-8", "gbk", "utf-16le", "utf-16be") switch
         {
             "utf-8" => Encoding.UTF8,
             "gbk" => Encoding.GetEncoding("gbk"),
+            "utf-16le" => Encoding.Unicode,
+            "utf-16be" => Encoding.BigEndianUnicode,
             _ => ctx.FileEncoding,
         };
 
@@ -160,6 +167,11 @@ public sealed class ReadFileTool(ExecutorContext ctx) : ToolBase(
         if (!info.Exists)
         {
             throw new ToolException($"文件不存在：{full}");
+        }
+
+        if (SqlDataExtensions.Contains(info.Extension))
+        {
+            throw new ToolException($"这是 SQL Server 二进制文件，不能用 read_file 读取内容：{full}。请用 list_files 查看文件信息，或用数据库查询工具查询数据。");
         }
 
         var sb = new StringBuilder();
@@ -205,6 +217,7 @@ public sealed class ReadFileTool(ExecutorContext ctx) : ToolBase(
         bool more = false;
         while (await reader.ReadLineAsync(ct) is { } line)
         {
+            EnsureText(line);
             lineNo++;
             if (lineNo < from)
             {
@@ -238,29 +251,41 @@ public sealed class ReadFileTool(ExecutorContext ctx) : ToolBase(
     private static async Task<List<string>> ReadTailLinesAsync(string path, Encoding encoding, long maxBytes, CancellationToken ct)
     {
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var prefix = new byte[4];
+        int prefixLength = await stream.ReadAtLeastAsync(prefix, prefix.Length, false, ct);
         long length = stream.Length;
-        long tailBytes = Math.Min(length, maxBytes);
-        long start = length - tailBytes;
-        stream.Seek(start, SeekOrigin.Begin);
-
-        var buffer = new byte[tailBytes];
-        int read = 0;
-        while (read < buffer.Length)
+        prefixLength = (int)Math.Min(prefixLength, length);
+        int bomLength = 0;
+        foreach (Encoding candidate in BomEncodings)
         {
-            int n = await stream.ReadAsync(buffer.AsMemory(read), ct);
-            if (n == 0)
+            if (prefix.AsSpan(0, prefixLength).StartsWith(candidate.Preamble))
             {
+                encoding = candidate;
+                bomLength = candidate.Preamble.Length;
                 break;
             }
-
-            read += n;
         }
 
-        List<string> all = encoding.GetString(buffer, 0, read)
+        int codeUnitBytes = encoding.CodePage switch
+        {
+            1200 or 1201 => 2,   // UTF-16
+            12000 or 12001 => 4, // UTF-32
+            _ => 1,
+        };
+        long start = Math.Max(bomLength, length - maxBytes);
+        start -= (start - bomLength) % codeUnitBytes;
+        stream.Seek(start, SeekOrigin.Begin);
+
+        var buffer = new byte[length - start];
+        int read = await stream.ReadAtLeastAsync(buffer, buffer.Length, false, ct);
+
+        string decoded = encoding.GetString(buffer, 0, read);
+        EnsureText(decoded);
+        List<string> all = decoded
             .Split('\n')
             .Select(l => l.TrimEnd('\r'))
             .ToList();
-        if (start > 0 && all.Count > 0)
+        if (start > bomLength && all.Count > 0)
         {
             all.RemoveAt(0); // 从文件中间开始读，第一行可能不完整。
         }
@@ -271,5 +296,13 @@ public sealed class ReadFileTool(ExecutorContext ctx) : ToolBase(
         }
 
         return all;
+    }
+
+    private static void EnsureText(string decoded)
+    {
+        if (decoded.Contains('\0'))
+        {
+            throw new ToolException("解码结果含有 NUL 字符，文件可能是二进制，或需要指定正确的文本编码。");
+        }
     }
 }

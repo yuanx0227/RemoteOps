@@ -136,6 +136,20 @@ public sealed class AgentSession(
                         result = status == ToolStatus.Ok ? env.Output ?? "" : $"[{status}] {env.Output}";
                     }
 
+                    // PostgreSQL 的 jsonb 不接受 NUL。旧执行器仍可能返回含 NUL 的文件内容。
+                    if (result.Contains('\0'))
+                    {
+                        if (name == "read_file")
+                        {
+                            status = ToolStatus.Error;
+                            result = "[error] 文件输出含有 NUL 字符，可能是二进制或文本编码不匹配。请检查文件类型和编码。";
+                        }
+                        else
+                        {
+                            result = result.Replace('\0', '\uFFFD');
+                        }
+                    }
+
                     await emit(CaseEventKind.Tool, new { name, args = rawArgs, source, status, durationMs = sw.ElapsedMilliseconds, output = result });
                 }
 
