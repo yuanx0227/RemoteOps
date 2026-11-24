@@ -12,6 +12,9 @@ public delegate Task EmitEvent(string kind, object data);
 /// <summary>agent 调用变更类工具时不直接执行，而是提交给运维确认；返回给 agent 的工具结果。</summary>
 public delegate Task<(string Status, string Output)> RequestChange(string tool, JsonObject args, CancellationToken ct);
 
+/// <summary>取走运维在这一轮进行中插的话（docs/adr/0016）。</summary>
+public delegate List<PendingInput> TakeInterjections();
+
 /// <summary>一轮排查的结果统计。</summary>
 public sealed record TurnStats(int ToolCalls, double Seconds);
 
@@ -28,9 +31,13 @@ public sealed class AgentSession(
     IReadOnlyList<ToolDefinition> executorTools,
     IReadOnlyList<ICloudTool> cloudTools,
     EmitEvent emit,
-    RequestChange requestChange)
+    RequestChange requestChange,
+    TakeInterjections? takeInterjections = null)
 {
     private const int MaxCloudOutputChars = 8000;
+
+    /// <summary>插话放进对话时的前缀，让模型知道这是排查进行中运维补充的，要先据此调整。</summary>
+    public const string InterjectionPrefix = "[运维在你排查过程中插话：先按这段话调整，再决定下一步]\n";
 
     // 用模型返回的真实 token 用量校准「多少字符一个 token」，用来估算什么时候该压缩。
     private double _charsPerToken = ContextManager.DefaultCharsPerToken;
@@ -54,6 +61,7 @@ public sealed class AgentSession(
 
         for (int round = 0; ; round++)
         {
+            await TakeInterjectionsAsync(history);
             bool lastRound = round >= maxRounds;
             if (lastRound)
             {
@@ -99,6 +107,7 @@ public sealed class AgentSession(
                 return new TurnStats(toolCalls, stopwatch.Elapsed.TotalSeconds);
             }
 
+            bool asked = false;
             foreach (JsonObject call in calls.OfType<JsonObject>())
             {
                 string id = Text(call["id"]) ?? "";
@@ -106,7 +115,26 @@ public sealed class AgentSession(
                 string rawArgs = Text(call["function"]?["arguments"]) ?? "{}";
                 string result;
 
-                if (!TryParseArgs(rawArgs, out JsonObject args))
+                if (name == AskUser.Name)
+                {
+                    // 向运维提问：界面上显示问题卡片，这一轮到此结束，运维的回答作为下一轮的提问发来（docs/adr/0017）。
+                    AskUser.Question? q = TryParseArgs(rawArgs, out JsonObject askArgs) ? AskUser.Parse(askArgs) : null;
+                    if (q is null)
+                    {
+                        result = AskUser.InvalidResult;
+                    }
+                    else if (asked)
+                    {
+                        result = AskUser.OneAtATimeResult;
+                    }
+                    else
+                    {
+                        asked = true;
+                        await emit(CaseEventKind.Question, new { text = q.Text, options = q.Options, reason = q.Reason, context = ContextInfo() });
+                        result = AskUser.AskedResult;
+                    }
+                }
+                else if (!TryParseArgs(rawArgs, out JsonObject args))
                 {
                     result = "[error] 参数不是合法的 JSON 对象，请修正后重试。";
                     await emit(CaseEventKind.Tool, new { name, args = rawArgs, source = "-", status = "error", durationMs = 0, output = result });
@@ -155,7 +183,32 @@ public sealed class AgentSession(
 
                 history.Add(ToolMessage(id, result));
             }
+
+            if (asked)
+            {
+                return new TurnStats(toolCalls, stopwatch.Elapsed.TotalSeconds);
+            }
         }
+    }
+
+    /// <summary>
+    /// 每次调用模型前，把运维这期间插的话放进对话（docs/adr/0016）。工具结果之后接一条 user 消息，模型下一步就能看到。
+    /// 模型这一次已经给出结论、没有下一次调用时，没取走的插话由 CaseService 在这一轮结束后作为下一轮的提问发出。
+    /// </summary>
+    private async Task TakeInterjectionsAsync(JsonArray history)
+    {
+        List<PendingInput> inputs = takeInterjections?.Invoke() ?? new();
+        if (inputs.Count == 0)
+        {
+            return;
+        }
+
+        foreach (PendingInput input in inputs)
+        {
+            await emit(CaseEventKind.User, new { text = input.Text, userId = input.UserId, interject = true });
+        }
+
+        history.Add(new JsonObject { ["role"] = "user", ["content"] = InterjectionPrefix + string.Join("\n\n", inputs.Select(i => i.Text)) });
     }
 
     /// <summary>轮次中途被取消或出错时，给还没有结果的工具调用补上结果，否则下次请求模型会报 400。</summary>
@@ -303,7 +356,7 @@ public sealed class AgentSession(
 
     private JsonArray BuildTools()
     {
-        var tools = new JsonArray();
+        var tools = new JsonArray { AskUser.Definition() };
         foreach (ToolDefinition d in executorTools)
         {
             string prefix = d.Risk == RiskLevel.ReadOnly ? "[现场·只读] " : "[现场·变更，需运维确认] ";

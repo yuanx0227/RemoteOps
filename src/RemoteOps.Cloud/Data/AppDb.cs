@@ -271,6 +271,9 @@ public static class CaseEventKind
 
     /// <summary>变更请求的最新状态（提出、确认、执行结果……每次变化记一条，Web 端按请求 ID 取最新的）。</summary>
     public const string Change = "change";
+
+    /// <summary>agent 向运维提的问题（问题、可选的选项、为什么要问）。这一轮到此结束，等运维回答（docs/adr/0017）。</summary>
+    public const string Question = "question";
 }
 
 public static class ChangeStatus

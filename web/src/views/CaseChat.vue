@@ -66,8 +66,10 @@
 
             <template v-else>
               <!-- 变更执行完自动发起的验证轮不显示提问，接着上一轮的变更卡片往下看即可。 -->
-              <div v-if="t.user && !t.user.data.changeId" class="msg user">
-                <div class="user-bubble">{{ t.user.data.text }}</div>
+              <div v-for="u in t.users.filter((x) => !x.data.changeId)" :key="u.id" class="msg user">
+                <div class="user-bubble">
+                  <span v-if="u.data.interject" class="interject-tag">插话</span>{{ u.data.text }}
+                </div>
               </div>
 
               <div class="msg assistant" :class="{ last: i === lastAnswerIndex }">
@@ -79,7 +81,9 @@
                     <el-icon><WarningFilled /></el-icon>
                     <span>{{ t.error.data.text }}</span>
                   </div>
-                  <div v-if="!t.answer && !t.error && !isLive(i)" class="muted">（本轮没有给出结论）</div>
+                  <QuestionCard v-if="t.question" :question="t.question.data" :answered="isAnswered(i)"
+                    :can-answer="kase.status === 'open'" :answer="(o) => postMessage(o)" />
+                  <div v-if="!t.answer && !t.error && !t.question && !t.continued && !isLive(i)" class="muted">（本轮没有给出结论）</div>
 
                   <ChangeCard v-for="cid in t.changes" :key="cid" :change="changeLatest[cid]" :case-id="props.id"
                     :site-name="kase.site.name" :case-open="kase.status === 'open'" />
@@ -101,6 +105,15 @@
 
       <footer class="chat-foot">
         <div class="foot-inner">
+          <!-- agent 回答期间发的消息：排队的等它答完再发，插话的等它当前这一步做完插进去（docs/adr/0016） -->
+          <div v-if="kase.status === 'open' && pending.length" class="pending">
+            <div v-for="p in pending" :key="p.id" class="pending-item">
+              <span class="pending-tag" :class="p.mode">{{ p.mode === 'interject' ? '插话 · 当前步骤完成后送达' : '排队 · 答完后发送' }}</span>
+              <span class="pending-text" :title="p.text">{{ p.text }}</span>
+              <button v-if="p.mode === 'queue'" type="button" class="pending-btn" title="不等答完，插进当前这一轮" @click="interjectPending(p)">插话</button>
+              <button type="button" class="pending-btn" title="撤回到输入框" @click="withdrawPending(p)">撤回</button>
+            </div>
+          </div>
           <Composer v-if="kase.status === 'open'" ref="composer" v-model="text" :running="running" :sending="sending"
             placeholder="继续追问或补充现象" @send="send" @stop="cancel" />
           <div v-else class="closed-notice">
@@ -151,6 +164,7 @@ import Composer from '../components/Composer.vue'
 import MarkdownView from '../components/MarkdownView.vue'
 import ToolSteps from '../components/ToolSteps.vue'
 import ChangeCard from '../components/ChangeCard.vue'
+import QuestionCard from '../components/QuestionCard.vue'
 import MemoryNote from '../components/MemoryNote.vue'
 import SidebarToggle from '../components/SidebarToggle.vue'
 import { shell } from '../shell'
@@ -160,6 +174,8 @@ const router = useRouter()
 const kase = ref(null)
 const events = ref([])
 const running = ref(false)
+/** agent 回答期间发的、还没交给它的消息（服务端推送）。 */
+const pending = ref([])
 const text = ref('')
 const sending = ref(false)
 const failureReasons = ref([])
@@ -215,8 +231,18 @@ const turns = computed(() => {
       cur = null
       continue
     }
+    if (e.kind === 'user') {
+      // 排队的几条消息一起发出时是连着的几条 user 事件，放在同一轮里。
+      const empty = cur && !cur.steps.length && !cur.answer && !cur.error && !cur.question && !cur.changes.length && !cur.memories.length
+      if (cur && empty && cur.users.length) {
+        cur.users.push(e)
+        continue
+      }
+      // 插话：上一段没有结论是正常的，agent 接着在新的一段里回答。
+      if (cur && e.data.interject) cur.continued = true
+    }
     if (e.kind === 'user' || !cur) {
-      cur = { id: e.id, user: e.kind === 'user' ? e : null, steps: [], memories: [], changes: [], answer: null, error: null }
+      cur = { id: e.id, users: e.kind === 'user' ? [e] : [], steps: [], memories: [], changes: [], answer: null, error: null, question: null, continued: false }
       out.push(cur)
       if (e.kind === 'user') continue
     }
@@ -230,6 +256,7 @@ const turns = computed(() => {
       if (['memory_save', 'memory_update', 'memory_delete'].includes(e.data.name) && e.data.status === 'ok' && e.data.output?.startsWith('已')) cur.memories.push(e)
     }
     else if (e.kind === 'answer') cur.answer = e
+    else if (e.kind === 'question') cur.question = e
     else if (e.kind === 'error') cur.error = e
   }
   return out
@@ -247,7 +274,13 @@ const progressText = computed(() => {
 
 /** 正在进行的那一轮：排查中时的最后一轮。 */
 function isLive(index) {
-  return running.value && index === turns.value.length - 1 && !turns.value[index].answer && !turns.value[index].error
+  const t = turns.value[index]
+  return running.value && index === turns.value.length - 1 && !t.answer && !t.error && !t.question
+}
+
+/** agent 的提问后面已经有运维发的消息，就算回答过了（点选项和自己输入都一样）。 */
+function isAnswered(index) {
+  return turns.value.slice(index + 1).some((t) => t.users?.some((u) => !u.data.changeId))
 }
 
 function onScroll() {
@@ -281,6 +314,7 @@ async function reload() {
   const data = await api.get(`/api/cases/${props.id}`)
   kase.value = data.case
   running.value = data.case.running
+  pending.value = data.case.pending || []
   for (const e of data.events) addEvent(e)
 }
 
@@ -290,7 +324,9 @@ function connect() {
   source.addEventListener('event', (msg) => addEvent(JSON.parse(msg.data)))
   source.addEventListener('state', async (msg) => {
     const wasRunning = running.value
-    running.value = JSON.parse(msg.data).running
+    const state = JSON.parse(msg.data)
+    running.value = state.running
+    pending.value = state.pending || []
     if (wasRunning && !running.value) {
       // 一轮结束后刷新统计（工具调用次数、用时）和左侧列表的状态。
       kase.value = (await api.get(`/api/cases/${props.id}`)).case
@@ -300,18 +336,26 @@ function connect() {
   })
 }
 
-async function send() {
-  if (!text.value.trim() || running.value || sending.value) return
+/** agent 空闲时直接开始回答；正在回答时按 mode 排队（默认）或插话。 */
+async function send(mode = 'queue') {
+  if (!text.value.trim() || sending.value) return
+  if (await postMessage(text.value, mode)) text.value = ''
+}
+
+/** 发一条消息（输入框，或者点 agent 提问的选项）。成功返回 true。 */
+async function postMessage(message, mode = 'queue') {
+  if (sending.value) return false
   sending.value = true
   try {
-    await api.post(`/api/cases/${props.id}/messages`, { text: text.value })
-    text.value = ''
-    running.value = true
+    const res = await api.post(`/api/cases/${props.id}/messages`, { text: message, mode })
+    if (!res?.queued) running.value = true
     stickToBottom = true
     scrollToBottom()
     loadCases({ silent: true }).catch(() => {})
+    return true
   } catch (e) {
     ElMessage.error(e.message)
+    return false
   } finally {
     sending.value = false
   }
@@ -319,7 +363,32 @@ async function send() {
 
 async function cancel() {
   try {
-    await api.post(`/api/cases/${props.id}/cancel`)
+    // 停止时还没交给 agent 的消息退回输入框，方便改了再发。
+    const res = await api.post(`/api/cases/${props.id}/cancel`)
+    restoreToComposer(res?.withdrawn || [])
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+function restoreToComposer(texts) {
+  if (!texts.length) return
+  text.value = [...texts, text.value].filter((x) => x.trim()).join('\n\n')
+  nextTick(() => composer.value?.focus())
+}
+
+async function withdrawPending(p) {
+  try {
+    const res = await api.del(`/api/cases/${props.id}/pending/${p.id}`)
+    restoreToComposer([res.text])
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function interjectPending(p) {
+  try {
+    await api.post(`/api/cases/${props.id}/pending/${p.id}/interject`)
   } catch (e) {
     ElMessage.error(e.message)
   }
@@ -583,6 +652,62 @@ onBeforeUnmount(() => source?.close())
   border-radius: 16px;
   color: var(--text-secondary);
   font-size: 14px;
+}
+.pending {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.pending-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  font-size: var(--fs-ui);
+}
+.pending-tag {
+  flex-shrink: 0;
+  font-size: var(--fs-aux);
+  color: var(--text-muted);
+}
+.pending-tag.interject {
+  color: var(--el-color-warning);
+}
+.pending-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.pending-btn {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+.pending-btn:hover {
+  background: var(--hover);
+}
+.interject-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: var(--fs-aux);
+  line-height: 1.6;
+  vertical-align: 1px;
+  color: var(--el-color-warning);
+  background: color-mix(in srgb, var(--el-color-warning) 14%, transparent);
 }
 .disclaimer {
   text-align: center;

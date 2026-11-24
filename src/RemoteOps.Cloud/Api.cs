@@ -13,7 +13,8 @@ namespace RemoteOps.Cloud;
 public sealed record LoginRequest(string Username, string Password);
 public sealed record ChangePasswordRequest(string OldPassword, string NewPassword);
 public sealed record CreateCaseRequest(int SiteId, string Question);
-public sealed record MessageRequest(string Text);
+/// <summary>Mode：agent 正在回答时怎么处理，queue（默认）或 interject（docs/adr/0016）。</summary>
+public sealed record MessageRequest(string Text, string? Mode = null);
 public sealed record CloseCaseRequest(string Rating, string? FailureReason, string? RootCause);
 
 public sealed record SiteRequest(
@@ -61,6 +62,8 @@ public static class Api
         user.MapGet("/cases/{id:long}", GetCase);
         user.MapPost("/cases/{id:long}/messages", PostMessage);
         user.MapPost("/cases/{id:long}/cancel", CancelCase);
+        user.MapDelete("/cases/{id:long}/pending/{pendingId}", WithdrawPending);
+        user.MapPost("/cases/{id:long}/pending/{pendingId}/interject", InterjectPending);
         user.MapPost("/cases/{id:long}/close", CloseCase);
         user.MapPost("/cases/{id:long}/archive", (long id, ClaimsPrincipal p, AppDb db, CaseService cases) => ArchiveCase(id, true, p, db, cases));
         user.MapPost("/cases/{id:long}/unarchive", (long id, ClaimsPrincipal p, AppDb db, CaseService cases) => ArchiveCase(id, false, p, db, cases));
@@ -686,6 +689,7 @@ public static class Api
         c.Title,
         c.Status,
         running = cases.IsRunning(c.Id),
+        pending = cases.Pending(c.Id).Select(PendingDto),
         site = new { c.Site!.Id, c.Site.SiteId, c.Site.Name },
         user = c.User!.DisplayName,
         c.ToolCalls,
@@ -787,9 +791,12 @@ public static class Api
             return Results.BadRequest(new { message = "内容不能为空" });
         }
 
-        if (!await cases.AskAsync(id, me.Id, req.Text.Trim()))
+        // agent 正在回答时默认排队，也可以插话（docs/adr/0016）。
+        string mode = InputMode.IsValid(req.Mode) ? req.Mode! : InputMode.Queue;
+        AskOutcome outcome = await cases.AskAsync(id, me.Id, req.Text.Trim(), mode);
+        if (outcome == AskOutcome.QueueFull)
         {
-            return Results.Conflict(new { message = "agent 正在排查，请等它答完或先停止" });
+            return Results.Conflict(new { message = $"已经有 {CaseInbox.MaxPerCase} 条消息在等 agent 处理，请等它答完或先停止" });
         }
 
         // 在已归档的 case 里继续追问，说明它又在用了，自动取消归档。
@@ -798,7 +805,32 @@ public static class Api
             await cases.SetArchivedAsync(id, false);
         }
 
-        return Results.Accepted();
+        return Results.Accepted(value: new { queued = outcome == AskOutcome.Queued });
+    }
+
+    private static object PendingDto(PendingInput i) => new { i.Id, i.Text, i.Mode, i.UserId, i.At };
+
+    private static async Task<IResult> WithdrawPending(long id, string pendingId, ClaimsPrincipal p, AppDb db, CaseService cases)
+    {
+        if (await FindCaseAsync(db, CurrentUser.From(p), id) is null)
+        {
+            return Results.NotFound();
+        }
+
+        PendingInput? removed = cases.Withdraw(id, pendingId);
+        return removed is null
+            ? Results.BadRequest(new { message = "这条消息已经交给 agent 了" })
+            : Results.Ok(new { removed.Text });
+    }
+
+    private static async Task<IResult> InterjectPending(long id, string pendingId, ClaimsPrincipal p, AppDb db, CaseService cases)
+    {
+        if (await FindCaseAsync(db, CurrentUser.From(p), id) is null)
+        {
+            return Results.NotFound();
+        }
+
+        return cases.Interject(id, pendingId) ? Results.Ok() : Results.BadRequest(new { message = "这条消息已经交给 agent 了" });
     }
 
     private static async Task<IResult> CancelCase(long id, ClaimsPrincipal p, AppDb db, CaseService cases)
@@ -809,8 +841,9 @@ public static class Api
             return Results.NotFound();
         }
 
-        cases.Cancel(id);
-        return Results.Ok();
+        // 还没交给 agent 的消息一并取消，返回给界面放回输入框。
+        List<PendingInput> withdrawn = cases.Cancel(id);
+        return Results.Ok(new { withdrawn = withdrawn.Select(i => i.Text) });
     }
 
     private static async Task<IResult> CloseCase(long id, CloseCaseRequest req, ClaimsPrincipal p, AppDb db, CaseService cases, ChangeService changes)
@@ -946,7 +979,7 @@ public static class Api
         http.Response.Headers["X-Accel-Buffering"] = "no";
         long last = after ?? (long.TryParse(http.Request.Headers["Last-Event-ID"], out long h) ? h : 0);
         CancellationToken ct = http.RequestAborted;
-        bool? lastRunning = null;
+        string? lastState = null;
 
         try
         {
@@ -963,11 +996,12 @@ public static class Api
                     }
                 }
 
-                bool running = cases.IsRunning(id);
-                if (running != lastRunning)
+                // 运行状态或待发消息（docs/adr/0016）变了才推。
+                string state = JsonSerializer.Serialize(new { running = cases.IsRunning(id), pending = cases.Pending(id).Select(PendingDto) }, SseJson);
+                if (state != lastState)
                 {
-                    await WriteSse(http, "state", null, JsonSerializer.Serialize(new { running }, SseJson), ct);
-                    lastRunning = running;
+                    await WriteSse(http, "state", null, state, ct);
+                    lastState = state;
                 }
 
                 await http.Response.Body.FlushAsync(ct);

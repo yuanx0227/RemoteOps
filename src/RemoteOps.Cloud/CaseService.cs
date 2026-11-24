@@ -26,6 +26,19 @@ public sealed class CaseEventBus
     }
 }
 
+/// <summary>提交问题的结果。</summary>
+public enum AskOutcome
+{
+    /// <summary>agent 空闲，已开始回答。</summary>
+    Started,
+
+    /// <summary>agent 正在回答，已排队或等待插话。</summary>
+    Queued,
+
+    /// <summary>待发的消息太多了。</summary>
+    QueueFull,
+}
+
 public static class CaseQueries
 {
     /// <summary>archived 为 false 时只要没归档的（默认列表），为 true 时只要已归档的。</summary>
@@ -48,37 +61,79 @@ public sealed class CaseService(
     ILogger<CaseService> logger)
 {
     private readonly ConcurrentDictionary<long, CancellationTokenSource> _running = new();
+    private readonly CaseInbox _inbox = new();
 
     public bool IsRunning(long caseId) => _running.ContainsKey(caseId);
 
-    /// <summary>提交一个问题，agent 在后台运行。同一个 case 同时只能有一轮在跑，返回 false 表示正在运行。</summary>
-    public async Task<bool> AskAsync(long caseId, int userId, string question)
+    /// <summary>agent 回答期间运维发的、还没交给 agent 的消息（docs/adr/0016）。</summary>
+    public IReadOnlyList<PendingInput> Pending(long caseId) => _inbox.List(caseId);
+
+    /// <summary>
+    /// 提交一个问题。agent 空闲时马上开一轮；正在回答时按 mode 排队或插话（docs/adr/0016）。
+    /// </summary>
+    public async Task<AskOutcome> AskAsync(long caseId, int userId, string question, string mode = InputMode.Queue)
     {
-        if (TryBeginTurn(caseId) is not { } cts)
+        if (TryBeginTurn(caseId) is { } cts)
         {
-            return false;
+            try
+            {
+                await EmitAsync(caseId, CaseEventKind.User, new { text = question, userId });
+            }
+            catch
+            {
+                AbandonTurn(caseId, cts);
+                throw;
+            }
+
+            _ = Task.Run(() => RunTurnAsync(caseId, userId, question, cts));
+            return AskOutcome.Started;
         }
 
-        try
+        if (_inbox.Add(caseId, question, userId, InputMode.IsValid(mode) ? mode : InputMode.Queue) is null)
         {
-            await EmitAsync(caseId, CaseEventKind.User, new { text = question, userId });
-        }
-        catch
-        {
-            AbandonTurn(caseId, cts);
-            throw;
+            return AskOutcome.QueueFull;
         }
 
-        _ = Task.Run(() => RunTurnAsync(caseId, userId, question, cts));
-        return true;
+        bus.Publish(caseId);
+        // 刚好在放进去之前那一轮结束了：没人会再来取，自己开下一轮。
+        if (!IsRunning(caseId))
+        {
+            await StartNextAsync(caseId);
+        }
+
+        return AskOutcome.Queued;
+    }
+
+    /// <summary>撤回一条还没交给 agent 的消息，返回它（界面放回输入框）；已经交出去了返回 null。</summary>
+    public PendingInput? Withdraw(long caseId, string pendingId)
+    {
+        PendingInput? removed = _inbox.Remove(caseId, pendingId);
+        if (removed is not null)
+        {
+            bus.Publish(caseId);
+        }
+
+        return removed;
+    }
+
+    /// <summary>把一条排队的消息改成插话。已经交出去了返回 false。</summary>
+    public bool Interject(long caseId, string pendingId)
+    {
+        bool changed = _inbox.Interject(caseId, pendingId);
+        if (changed)
+        {
+            bus.Publish(caseId);
+        }
+
+        return changed;
     }
 
     /// <summary>
-    /// 把执行完的变更结果交给 agent，自动开一轮让它验证（docs/adr/0010）。agent 正在回答时开不了，
-    /// 这一轮答完时会再调用这里（docs/adr/0015：执行期间可以追问，结果等追问答完再交）。返回是否开了新一轮。
-    /// 这一轮在界面上不显示成运维的提问（user 事件带 changeId）。
+    /// agent 空闲时开下一轮：先发运维排队的消息（期间执行完的变更结果由 RunTurnAsync 一并带上）；
+    /// 没有排队的消息，再把执行完的变更结果交给 agent 验证（docs/adr/0010、0015）。agent 正在回答时开不了，
+    /// 这一轮答完时会再调用这里。返回是否开了新一轮。
     /// </summary>
-    public async Task<bool> ContinueWithChangeResultsAsync(long caseId)
+    public async Task<bool> StartNextAsync(long caseId)
     {
         if (TryBeginTurn(caseId) is not { } cts)
         {
@@ -95,16 +150,37 @@ public sealed class CaseService(
                 open = await db.Cases.AnyAsync(c => c.Id == caseId && c.Status == CaseStatus.Open);
             }
 
-            List<ChangeRequest> results = open ? await changes.TakeResultsAsync(caseId, CancellationToken.None) : new();
-            if (results.Count == 0)
+            List<PendingInput> inputs = _inbox.TakeAll(caseId);
+            if (!open)
             {
                 AbandonTurn(caseId, cts);
                 return false;
             }
 
-            question = string.Join("\n\n", results.Select(ChangeStore.Notice));
-            userId = results[^1].DecidedById ?? 0;
-            await EmitAsync(caseId, CaseEventKind.User, new { text = question, userId, changeId = results[^1].Id });
+            if (inputs.Count > 0)
+            {
+                foreach (PendingInput input in inputs)
+                {
+                    await EmitAsync(caseId, CaseEventKind.User, new { text = input.Text, userId = input.UserId });
+                }
+
+                question = string.Join("\n\n", inputs.Select(i => i.Text));
+                userId = inputs[^1].UserId;
+            }
+            else
+            {
+                // 这一轮在界面上不显示成运维的提问（user 事件带 changeId）。
+                List<ChangeRequest> results = await changes.TakeResultsAsync(caseId, CancellationToken.None);
+                if (results.Count == 0)
+                {
+                    AbandonTurn(caseId, cts);
+                    return false;
+                }
+
+                question = string.Join("\n\n", results.Select(ChangeStore.Notice));
+                userId = results[^1].DecidedById ?? 0;
+                await EmitAsync(caseId, CaseEventKind.User, new { text = question, userId, changeId = results[^1].Id });
+            }
         }
         catch
         {
@@ -167,15 +243,24 @@ public sealed class CaseService(
         }
     });
 
-    public bool Cancel(long caseId)
+    /// <summary>
+    /// 停止正在运行的一轮。还没交给 agent 的消息一并取消并返回（界面放回输入框，docs/adr/0016）：
+    /// 运维点停止多半是要重新说，不该停下来以后又自动接着发。
+    /// </summary>
+    public List<PendingInput> Cancel(long caseId)
     {
+        List<PendingInput> withdrawn = _inbox.TakeAll(caseId);
         if (_running.TryGetValue(caseId, out CancellationTokenSource? cts))
         {
             cts.Cancel();
-            return true;
         }
 
-        return false;
+        if (withdrawn.Count > 0)
+        {
+            bus.Publish(caseId);
+        }
+
+        return withdrawn;
     }
 
     public async Task CloseAsync(long caseId, int userId, string? rating, string? failureReason, string? rootCause, string? note)
@@ -402,7 +487,8 @@ public sealed class CaseService(
             var agent = new AgentSession(
                 hub, llm, LlmFor(site), site, prompt, executorTools, cloudTools,
                 (kind, data) => EmitAsync(caseId, kind, data),
-                (tool, args, ct) => changes.RequestAsync(caseId, site, userId, tool, args, ct));
+                (tool, args, ct) => changes.RequestAsync(caseId, site, userId, tool, args, ct),
+                () => _inbox.TakeInterjections(caseId));
             stats = await agent.RunAsync(history, question, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
@@ -440,19 +526,19 @@ public sealed class CaseService(
             cts.Dispose();
             bus.Publish(caseId);
 
-            // 这一轮期间有变更执行完了（运维在执行期间追问），接着把结果交给 agent 验证。
-            // 运维点了停止（或结案）就不自动接着跑，结果留到下一次提问时再带上。
+            // 这一轮期间运维排了消息、或者有变更执行完了，接着开下一轮（docs/adr/0015、0016）。
+            // 运维点了停止（或结案）就不自动接着跑：排队的消息已经退回输入框，变更结果留到下一次提问时再带上。
             if (!stopped)
             {
                 _ = Task.Run(async () =>
                 {
                     try
                     {
-                        await ContinueWithChangeResultsAsync(caseId);
+                        await StartNextAsync(caseId);
                     }
                     catch (Exception ex)
                     {
-                        logger.LogError(ex, "case {CaseId} 交付变更执行结果失败", caseId);
+                        logger.LogError(ex, "case {CaseId} 开始下一轮失败", caseId);
                     }
                 });
             }

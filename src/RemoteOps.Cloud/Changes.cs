@@ -472,7 +472,7 @@ public sealed class ChangeService(
         // 把结果交给 agent 验证。agent 正在回答（运维在执行期间追问了）时，等它这一轮答完再交（见 CaseService）。
         try
         {
-            await cases.ContinueWithChangeResultsAsync(request.CaseId);
+            await cases.StartNextAsync(request.CaseId);
         }
         catch (Exception ex)
         {
