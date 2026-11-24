@@ -9,7 +9,7 @@ namespace RemoteOps.Executor;
 /// <summary>主动连接云端（只出站），断线后指数退避重连，接收工具调用并返回结果。</summary>
 public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registry)
 {
-    public const string Version = "0.5.0";
+    public const string Version = "0.6.0";
 
     public async Task RunAsync(CancellationToken ct)
     {

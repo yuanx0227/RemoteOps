@@ -172,6 +172,7 @@ agent 查到「服务停了」这类问题、或者运维让它启动 / 重启�
 | `system_events` | journalctl / Windows 事件日志 | 参数白名单校验 |
 | `list_files` | 不传目录时列出盘符和常见的程序、日志位置；传目录时列出子目录和最近修改的文件 | 读取范围同 `read_file`，黑名单里的文件不列出 |
 | `read_file` | 读日志末尾、按关键字搜索、按行读配置文件 | 默认整台机器可读，敏感路径黑名单始终拒绝（原路径和顺着链接解析后的真实路径都检查）；配置了 `allowedReadDirs` 时只能读这些目录，且目录以下不能有链接 |
+| `search_logs` | 在一个目录（含 3 级子目录）下跨文件搜日志，支持通配、正则、按修改时间过滤、上下文行和 `.gz`，最新的文件在前 | 读取范围同 `read_file`；跳过二进制文件；一次最多 300 个文件、500MB |
 | `list_devices` | 查设备台账 | — |
 | `ping` | 批量 ping | 只能访问台账设备或内网 IP |
 | `check_port` | TCP 端口连通性 | 只能访问台账设备或内网 IP |
@@ -181,7 +182,7 @@ agent 查到「服务停了」这类问题、或者运维让它启动 / 重启�
 | `db_query` | 执行一条 SELECT | 语句检查：单条 SELECT/WITH，禁止写操作、加锁、危险函数、禁止的表；限制行数和超时 |
 | `db_template` | 执行研发写好的查询模板 | 参数化查询 |
 | `service_control` | **变更**：启动、停止、重启服务 | 必须带运维在 Web 端的确认；服务名白名单字符校验；`allowChanges: false` 时不提供 |
-| `run_command` | **变更**：执行一条命令（Windows PowerShell / `/bin/sh`），用于专用工具做不到的变更，或查看只读工具查不到的信息 | 必须带运维在 Web 端的确认，确认框原样显示命令；命令内容不校验；超时 `changeTimeoutSeconds`；`allowChanges` 或 `allowShell` 为 `false` 时不提供 |
+| `run_command` | **变更**：执行一条命令（Windows PowerShell / `/bin/sh`），用于专用工具做不到的变更，或查看只读工具查不到的信息 | 必须带运维在 Web 端的确认，确认框原样显示命令；命令内容不校验；超时 `changeTimeoutSeconds`；`allowChanges` 或 `allowShell` 为 `false` 时不提供。ping、tracert、nslookup、ipconfig 这类只读诊断命令确认时可以勾选「本 case 内不再询问」，之后同类命令自动执行（ADR-0018），`allowAutoApprovedCommands: false` 时现场不接受 |
 
 **云端工具**（由云端执行）
 

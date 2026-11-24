@@ -3,7 +3,7 @@
     <button class="steps-head" type="button" @click="expanded = !expanded">
       <span v-if="running" class="spinner" />
       <span class="head-text">{{ headText }}<span v-if="toolNames" class="head-tools">：{{ toolNames }}</span></span>
-      <span v-if="!running && steps.length" class="head-time">{{ formatMs(totalMs) }}</span>
+      <span v-if="!running && totalMs > 0" class="head-time">{{ formatMs(totalMs) }}</span>
       <el-icon class="chevron"><ArrowRight /></el-icon>
     </button>
 
@@ -21,7 +21,7 @@
             <span class="step-right">
               <span class="badge" :class="s.data.source === '云端' ? 'cloud' : 'site'">{{ s.data.source }}</span>
               <span v-if="s.data.status !== 'ok'" class="badge bad">{{ statusText[s.data.status] || s.data.status }}</span>
-              <span class="duration">{{ formatMs(s.data.durationMs) }}</span>
+              <span class="duration">{{ changeTools.has(s.data.name) ? '' : formatMs(s.data.durationMs) }}</span>
               <el-icon class="step-chevron" :class="{ open: open.has(s.id) }"><ArrowRight /></el-icon>
             </span>
           </button>
@@ -45,7 +45,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { ArrowRight } from '@element-plus/icons-vue'
-import { toolLabels } from '../caseStore'
+import { changeTools, toolLabels } from '../caseStore'
 
 const props = defineProps({
   steps: { type: Array, default: () => [] },
@@ -60,7 +60,9 @@ const open = reactive(new Set())
 
 const statusText = { error: '出错', denied: '被拒绝' }
 
-const totalMs = computed(() => props.steps.reduce((sum, s) => sum + (s.data.durationMs || 0), 0))
+// 变更工具这一步只是登记请求，不算进耗时（真正的执行用时在变更卡片上）。
+const totalMs = computed(() =>
+  props.steps.reduce((sum, s) => sum + (changeTools.has(s.data.name) ? 0 : s.data.durationMs || 0), 0))
 
 const headText = computed(() => {
   const n = props.steps.length

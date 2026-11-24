@@ -37,6 +37,12 @@ public sealed class Approval
     /// <summary>确认人的用户名，执行器写进本地审计。</summary>
     public string By { get; set; } = "";
 
+    /// <summary>
+    /// 不是这一条单独确认的：By 之前确认过同类的只读诊断命令，并允许这个 case 里不再询问（docs/adr/0018）。
+    /// 执行器只对 DiagnosticCommands 认可的命令接受，现场也可以用 allowAutoApprovedCommands: false 关掉。
+    /// </summary>
+    public bool Auto { get; set; }
+
     public DateTimeOffset At { get; set; }
 }
 

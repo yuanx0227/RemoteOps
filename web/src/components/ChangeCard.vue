@@ -18,8 +18,10 @@
 
     <div class="ap-foot">
       <span class="ap-hint">{{ hint }}</span>
+      <!-- 只读诊断命令（ping、tracert……）可以在这个 case 里不再询问（docs/adr/0018） -->
+      <el-checkbox v-if="change.grantable" v-model="grant" size="small" class="ap-grant">本 case 内 {{ change.grantable }} 不再询问</el-checkbox>
       <button type="button" class="ap-btn ghost" :disabled="!!busy || !caseOpen" @click="act('reject')">拒绝</button>
-      <button type="button" class="ap-btn primary" :disabled="!!busy || !!blocked" @click="act('approve')">
+      <button type="button" class="ap-btn primary" :disabled="!!busy || !!blocked" @click="act('approve', { grant })">
         <el-icon v-if="busy === 'approve'" class="is-loading"><Loading /></el-icon>
         允许执行
       </button>
@@ -32,6 +34,7 @@
       <button type="button" class="done-row" :aria-expanded="open" @click="open = !open">
         <el-icon class="done-icon" :class="{ 'is-loading': change.status === 'approved' }"><component :is="state.icon" /></el-icon>
         <span class="done-state">{{ state.text }}</span>
+        <span v-if="change.autoApproved" class="auto-tag" title="这类命令在这个 case 里已允许不再询问，自动执行">自动</span>
         <span class="done-action">{{ action.verb }} <code v-if="action.target">{{ oneLine(action.target) }}</code></span>
         <span class="done-meta">{{ meta }}</span>
         <el-icon class="chevron" :class="{ open }"><ArrowRight /></el-icon>
@@ -71,6 +74,7 @@ const props = defineProps({
 })
 
 const busy = ref('')
+const grant = ref(false)
 const open = ref(false)
 
 const serviceVerbs = { start: '启动服务', stop: '停止服务', restart: '重启服务' }
@@ -112,8 +116,18 @@ const meta = computed(() => {
   const c = props.change
   const time = c.finishedAt || c.decidedAt
   const hm = time ? new Date(time).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' }) : ''
-  return [c.decidedBy, hm].filter(Boolean).join(' · ')
+  return [c.decidedBy, hm, runTime(c)].filter(Boolean).join(' · ')
 })
+
+/** 执行用时：从运维确认（随即下发）到现场返回结果。拒绝、过期的没有执行，不显示。 */
+function runTime(c) {
+  if (!['executed', 'failed', 'denied', 'cancelled'].includes(c.status) || !c.decidedAt || !c.finishedAt) return ''
+  const ms = new Date(c.finishedAt) - new Date(c.decidedAt)
+  if (!(ms >= 0)) return ''
+  if (ms < 1000) return `用时 ${ms}ms`
+  if (ms < 60000) return `用时 ${(ms / 1000).toFixed(1)}s`
+  return `用时 ${Math.floor(ms / 60000)}分${Math.floor((ms % 60000) / 1000)}秒`
+}
 
 /** 中止正在执行的变更。命令会被立刻结束（连同它拉起的子进程），可能只做了一半，所以先确认。 */
 async function cancelRun() {
@@ -127,10 +141,10 @@ async function cancelRun() {
   await act('cancel')
 }
 
-async function act(kind) {
+async function act(kind, body) {
   busy.value = kind
   try {
-    await api.post(`/api/cases/${props.caseId}/changes/${props.change.id}/${kind}`)
+    await api.post(`/api/cases/${props.caseId}/changes/${props.change.id}/${kind}`, body)
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
@@ -327,6 +341,18 @@ async function act(kind) {
 }
 .done-state {
   flex-shrink: 0;
+}
+.auto-tag {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: var(--fs-aux);
+  line-height: 1.6;
+  color: var(--text-muted);
+  background: var(--hover);
+}
+.ap-grant {
+  margin-right: 4px;
 }
 .failed .done-state,
 .denied .done-state {

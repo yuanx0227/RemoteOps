@@ -90,6 +90,12 @@ export function groupByDate(cases) {
   return groups.filter((g) => g.items.length > 0)
 }
 
+/**
+ * 变更工具：agent 调用时只是登记一个待确认的请求，立刻返回（docs/adr/0015）。
+ * 排查步骤里这一步的耗时只是登记用的时间，不显示；真正的执行用时显示在变更卡片上。
+ */
+export const changeTools = new Set(['service_control', 'run_command'])
+
 /** 工具的中文名，显示在排查步骤里。没有收录的直接显示工具名。 */
 export const toolLabels = {
   system_overview: '系统概况',
@@ -101,6 +107,7 @@ export const toolLabels = {
   system_events: '系统事件日志',
   list_files: '列出文件',
   read_file: '读取文件',
+  search_logs: '搜索日志',
   list_devices: '查设备台账',
   ping: 'Ping',
   check_port: '检测端口',

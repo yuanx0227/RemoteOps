@@ -114,6 +114,14 @@
               <button type="button" class="pending-btn" title="撤回到输入框" @click="withdrawPending(p)">撤回</button>
             </div>
           </div>
+          <!-- 这个 case 里允许不再询问的命令类别（docs/adr/0018），可以随时撤销 -->
+          <div v-if="kase.status === 'open' && grants.length" class="grants">
+            <span class="muted">不再询问：</span>
+            <span v-for="g in grants" :key="g.kind" class="grant-chip" :title="`${g.by} 允许的，点 × 撤销后又要逐条确认`">
+              <code>{{ g.kind }}</code>
+              <button type="button" class="grant-x" aria-label="撤销" @click="revokeGrant(g)">×</button>
+            </span>
+          </div>
           <Composer v-if="kase.status === 'open'" ref="composer" v-model="text" :running="running" :sending="sending"
             placeholder="继续追问或补充现象" @send="send" @stop="cancel" />
           <div v-else class="closed-notice">
@@ -176,6 +184,8 @@ const events = ref([])
 const running = ref(false)
 /** agent 回答期间发的、还没交给它的消息（服务端推送）。 */
 const pending = ref([])
+/** 这个 case 里允许不再询问的命令类别（服务端推送）。 */
+const grants = ref([])
 const text = ref('')
 const sending = ref(false)
 const failureReasons = ref([])
@@ -315,6 +325,7 @@ async function reload() {
   kase.value = data.case
   running.value = data.case.running
   pending.value = data.case.pending || []
+  grants.value = data.case.grants || []
   for (const e of data.events) addEvent(e)
 }
 
@@ -327,6 +338,7 @@ function connect() {
     const state = JSON.parse(msg.data)
     running.value = state.running
     pending.value = state.pending || []
+    grants.value = state.grants || []
     if (wasRunning && !running.value) {
       // 一轮结束后刷新统计（工具调用次数、用时）和左侧列表的状态。
       kase.value = (await api.get(`/api/cases/${props.id}`)).case
@@ -381,6 +393,14 @@ async function withdrawPending(p) {
   try {
     const res = await api.del(`/api/cases/${props.id}/pending/${p.id}`)
     restoreToComposer([res.text])
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function revokeGrant(g) {
+  try {
+    await api.del(`/api/cases/${props.id}/grants/${encodeURIComponent(g.kind)}`)
   } catch (e) {
     ElMessage.error(e.message)
   }
@@ -652,6 +672,39 @@ onBeforeUnmount(() => source?.close())
   border-radius: 16px;
   color: var(--text-secondary);
   font-size: 14px;
+}
+.grants {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: var(--fs-aux);
+}
+.grant-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.grant-chip code {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.grant-x {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.grant-x:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 .pending {
   display: flex;

@@ -136,6 +136,9 @@ namespace RemoteOps.Cloud.Data.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
+                    b.Property<bool>("AutoApproved")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("CallId")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");

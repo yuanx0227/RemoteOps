@@ -81,5 +81,9 @@
 
   // 是否允许 agent 提出执行任意命令（run_command，例如结束并重新拉起一个不是服务的程序）。
   // 同样每次都要运维确认，确认框里显示完整命令（见 docs/adr/0012）。只想放开启停服务时设为 false；allowChanges 为 false 时这项不起作用
-  "allowShell": true
+  "allowShell": true,
+
+  // 运维确认过一次 ping、tracert、nslookup、ipconfig 这类只读诊断命令并勾选「本 case 内不再询问」后，同一个 case 里同类命令自动执行（见 docs/adr/0018）。
+  // 要求每条命令都单独确认时设为 false
+  "allowAutoApprovedCommands": true
 }

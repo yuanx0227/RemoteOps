@@ -106,6 +106,12 @@ public sealed class ExecutorOptions
     /// </summary>
     public bool AllowShell { get; set; } = true;
 
+    /// <summary>
+    /// 是否接受「本 case 内不再询问」自动确认的只读诊断命令（ping、tracert、nslookup、ipconfig 等，见 docs/adr/0018）。
+    /// 默认接受；要求每条命令都由运维单独确认时设为 false。
+    /// </summary>
+    public bool AllowAutoApprovedCommands { get; set; } = true;
+
     [JsonIgnore]
     public string BaseDir { get; private set; } = AppContext.BaseDirectory;
 

@@ -13,7 +13,8 @@ public sealed class ToolDeniedException(string message) : Exception(message);
 /// </summary>
 public static class ApprovalCheck
 {
-    public static string? Check(Envelope call)
+    /// <param name="allowAuto">现场是否接受「本 case 内不再询问」自动确认的诊断命令（executor.json 的 allowAutoApprovedCommands）。</param>
+    public static string? Check(Envelope call, bool allowAuto = true)
     {
         Approval? a = call.Approval;
         if (a is null || string.IsNullOrWhiteSpace(a.By))
@@ -21,7 +22,26 @@ public static class ApprovalCheck
             return "变更必须由运维在界面上确认后才能执行。";
         }
 
-        return a.CallId == call.CallId && a.Tool == call.Tool ? null : "运维确认的内容和这次调用对不上，拒绝执行。";
+        if (a.CallId != call.CallId || a.Tool != call.Tool)
+        {
+            return "运维确认的内容和这次调用对不上，拒绝执行。";
+        }
+
+        if (!a.Auto)
+        {
+            return null;
+        }
+
+        // 自动确认（docs/adr/0018）：只接受只读诊断命令，现场也可以关掉。
+        if (!allowAuto)
+        {
+            return "现场不接受自动确认的命令（executor.json 里 allowAutoApprovedCommands 是 false），需要运维逐条确认。";
+        }
+
+        string? command = call.Args?["command"] is System.Text.Json.Nodes.JsonValue v && v.TryGetValue(out string? s) ? s : null;
+        return call.Tool == "run_command" && DiagnosticCommands.Classify(command) is not null
+            ? null
+            : "只有只读的诊断命令（ping、tracert、nslookup、ipconfig 等）可以自动确认，这条需要运维单独确认。";
     }
 }
 

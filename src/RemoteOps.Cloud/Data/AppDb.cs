@@ -335,6 +335,12 @@ public sealed class ChangeRequest
 
     /// <summary>结果（拒绝、过期、执行结果）是否已经告诉 agent。</summary>
     public bool Notified { get; set; }
+
+    /// <summary>
+    /// 自动确认的：DecidedBy 之前确认过同类的只读诊断命令，并允许这个 case 里不再询问（docs/adr/0018）。
+    /// 结果直接作为工具结果返回给 agent，不另开一轮。
+    /// </summary>
+    public bool AutoApproved { get; set; }
 }
 
 public sealed class AppDb(DbContextOptions<AppDb> options) : DbContext(options)

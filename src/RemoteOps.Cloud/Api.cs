@@ -15,6 +15,7 @@ public sealed record ChangePasswordRequest(string OldPassword, string NewPasswor
 public sealed record CreateCaseRequest(int SiteId, string Question);
 /// <summary>Mode：agent 正在回答时怎么处理，queue（默认）或 interject（docs/adr/0016）。</summary>
 public sealed record MessageRequest(string Text, string? Mode = null);
+public sealed record ApproveRequest(bool Grant = false);
 public sealed record CloseCaseRequest(string Rating, string? FailureReason, string? RootCause);
 
 public sealed record SiteRequest(
@@ -71,6 +72,7 @@ public static class Api
         user.MapPost("/cases/{id:long}/changes/{changeId:long}/approve", ApproveChange);
         user.MapPost("/cases/{id:long}/changes/{changeId:long}/reject", RejectChange);
         user.MapPost("/cases/{id:long}/changes/{changeId:long}/cancel", CancelChange);
+        user.MapDelete("/cases/{id:long}/grants/{kind}", RevokeGrant);
         user.MapGet("/cases/{id:long}/stream", StreamCase);
         user.MapGet("/evaluation", Evaluation);
         user.MapGet("/evaluation.csv", EvaluationCsv);
@@ -690,6 +692,7 @@ public static class Api
         c.Status,
         running = cases.IsRunning(c.Id),
         pending = cases.Pending(c.Id).Select(PendingDto),
+        grants = cases.Grants(c.Id).Select(GrantDto),
         site = new { c.Site!.Id, c.Site.SiteId, c.Site.Name },
         user = c.User!.DisplayName,
         c.ToolCalls,
@@ -920,7 +923,20 @@ public static class Api
 
     // ---------------- 变更确认 ----------------
 
-    private static async Task<IResult> ApproveChange(long id, long changeId, ClaimsPrincipal p, AppDb db, ChangeService changes)
+    private static object GrantDto(CommandGrant g) => new { g.Kind, by = g.DisplayName, g.At };
+
+    private static async Task<IResult> RevokeGrant(long id, string kind, ClaimsPrincipal p, AppDb db, CaseService cases)
+    {
+        if (await FindCaseAsync(db, CurrentUser.From(p), id) is null)
+        {
+            return Results.NotFound();
+        }
+
+        cases.RevokeGrant(id, kind);
+        return Results.Ok();
+    }
+
+    private static async Task<IResult> ApproveChange(long id, long changeId, ApproveRequest? req, ClaimsPrincipal p, AppDb db, ChangeService changes)
     {
         CurrentUser me = CurrentUser.From(p);
         if (await FindCaseAsync(db, me, id) is null)
@@ -930,7 +946,8 @@ public static class Api
 
         // 能访问这个站点的运维都可以确认（docs/adr/0010）。
         User u = await db.Users.AsNoTracking().FirstAsync(x => x.Id == me.Id);
-        string? error = await changes.ApproveAsync(id, changeId, u);
+        // grant：同时允许这个 case 里同类的只读诊断命令不再询问（docs/adr/0018）。
+        string? error = await changes.ApproveAsync(id, changeId, u, req?.Grant == true);
         return error is null ? Results.Ok() : Results.BadRequest(new { message = error });
     }
 
@@ -997,7 +1014,7 @@ public static class Api
                 }
 
                 // 运行状态或待发消息（docs/adr/0016）变了才推。
-                string state = JsonSerializer.Serialize(new { running = cases.IsRunning(id), pending = cases.Pending(id).Select(PendingDto) }, SseJson);
+                string state = JsonSerializer.Serialize(new { running = cases.IsRunning(id), pending = cases.Pending(id).Select(PendingDto), grants = cases.Grants(id).Select(GrantDto) }, SseJson);
                 if (state != lastState)
                 {
                     await WriteSse(http, "state", null, state, ct);

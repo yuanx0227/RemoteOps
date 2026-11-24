@@ -107,9 +107,24 @@ public sealed class AgentSession(
                 return new TurnStats(toolCalls, stopwatch.Elapsed.TotalSeconds);
             }
 
-            bool asked = false;
-            foreach (JsonObject call in calls.OfType<JsonObject>())
+            // 现场只读调用并行执行（docs/adr/0018）：先一起发给执行器，下面按原顺序取结果、记事件、写历史。
+            // 云端工具（读代码会懒加载快照、记忆会改数据）、变更请求和提问仍按顺序处理。
+            List<JsonObject> callList = calls.OfType<JsonObject>().ToList();
+            var started = new Dictionary<int, Task<(Envelope Env, long Ms)>>();
+            for (int i = 0; i < callList.Count; i++)
             {
+                string n = Text(callList[i]["function"]?["name"]) ?? "";
+                if (n != AskUser.Name && !cloud.ContainsKey(n) && !changeTools.Contains(n)
+                    && TryParseArgs(Text(callList[i]["function"]?["arguments"]) ?? "{}", out JsonObject a))
+                {
+                    started[i] = CallExecutorAsync(n, a, ct);
+                }
+            }
+
+            bool asked = false;
+            for (int index = 0; index < callList.Count; index++)
+            {
+                JsonObject call = callList[index];
                 string id = Text(call["id"]) ?? "";
                 string name = Text(call["function"]?["name"]) ?? "";
                 string rawArgs = Text(call["function"]?["arguments"]) ?? "{}";
@@ -143,9 +158,17 @@ public sealed class AgentSession(
                 {
                     toolCalls++;
                     var sw = Stopwatch.StartNew();
+                    long durationMs = -1;
                     string status;
                     string source;
-                    if (cloud.TryGetValue(name, out ICloudTool? tool))
+                    if (started.TryGetValue(index, out Task<(Envelope Env, long Ms)>? running))
+                    {
+                        source = "现场";
+                        (Envelope env, durationMs) = await running;
+                        status = env.Status ?? ToolStatus.Error;
+                        result = status == ToolStatus.Ok ? env.Output ?? "" : $"[{status}] {env.Output}";
+                    }
+                    else if (cloud.TryGetValue(name, out ICloudTool? tool))
                     {
                         source = "云端";
                         (status, result) = await RunCloudToolAsync(tool, args, ct);
@@ -158,6 +181,7 @@ public sealed class AgentSession(
                     }
                     else
                     {
+                        // 走到这里说明参数解析和上面并行发出时不一致，不应该发生；兜底按顺序调用。
                         source = "现场";
                         Envelope env = await hub.CallToolAsync(site.SiteId, name, args, ct);
                         status = env.Status ?? ToolStatus.Error;
@@ -178,7 +202,10 @@ public sealed class AgentSession(
                         }
                     }
 
-                    await emit(CaseEventKind.Tool, new { name, args = rawArgs, source, status, durationMs = sw.ElapsedMilliseconds, output = result });
+                    await emit(CaseEventKind.Tool, new
+                    {
+                        name, args = rawArgs, source, status, durationMs = durationMs >= 0 ? durationMs : sw.ElapsedMilliseconds, output = result,
+                    });
                 }
 
                 history.Add(ToolMessage(id, result));
@@ -246,6 +273,13 @@ public sealed class AgentSession(
                 history.Add(ToolMessage(id, "[cancelled] 本次调用被中断，没有结果。"));
             }
         }
+    }
+
+    private async Task<(Envelope Env, long Ms)> CallExecutorAsync(string name, JsonObject args, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        Envelope env = await hub.CallToolAsync(site.SiteId, name, args, ct);
+        return (env, sw.ElapsedMilliseconds);
     }
 
     private static async Task<(string Status, string Output)> RunCloudToolAsync(ICloudTool tool, JsonObject args, CancellationToken ct)

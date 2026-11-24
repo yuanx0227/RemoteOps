@@ -58,6 +58,9 @@ public sealed class CaseService(
     CaseEventWriter events,
     MemoryStore memory,
     ChangeStore changes,
+    CommandGrantStore grants,
+    // ChangeService 依赖 CaseService（执行完开下一轮），这里要用它自动确认命令，只能延后取，避免循环依赖。
+    Func<ChangeService> changeService,
     ILogger<CaseService> logger)
 {
     private readonly ConcurrentDictionary<long, CancellationTokenSource> _running = new();
@@ -67,6 +70,12 @@ public sealed class CaseService(
 
     /// <summary>agent 回答期间运维发的、还没交给 agent 的消息（docs/adr/0016）。</summary>
     public IReadOnlyList<PendingInput> Pending(long caseId) => _inbox.List(caseId);
+
+    /// <summary>这个 case 里允许「不再询问」的命令类别（docs/adr/0018）。</summary>
+    public IReadOnlyList<CommandGrant> Grants(long caseId) => grants.List(caseId);
+
+    /// <summary>撤销某类命令的「不再询问」，以后又要逐条确认。</summary>
+    public bool RevokeGrant(long caseId, string kind) => grants.Revoke(caseId, kind);
 
     /// <summary>
     /// 提交一个问题。agent 空闲时马上开一轮；正在回答时按 mode 排队或插话（docs/adr/0016）。
@@ -277,6 +286,7 @@ public sealed class CaseService(
             .SetProperty(c => c.RootCause, rootCause)
             .SetProperty(c => c.CloseNote, note));
         await changes.ExpireCaseAsync(caseId);
+        grants.Clear(caseId);
         await EmitAsync(caseId, CaseEventKind.Closed, new { userId, rating, failureReason, rootCause, note });
         try
         {
@@ -487,7 +497,7 @@ public sealed class CaseService(
             var agent = new AgentSession(
                 hub, llm, LlmFor(site), site, prompt, executorTools, cloudTools,
                 (kind, data) => EmitAsync(caseId, kind, data),
-                (tool, args, ct) => changes.RequestAsync(caseId, site, userId, tool, args, ct),
+                (tool, args, ct) => RequestChangeAsync(caseId, site, userId, tool, args, ct),
                 () => _inbox.TakeInterjections(caseId));
             stats = await agent.RunAsync(history, question, cts.Token);
         }
@@ -543,6 +553,30 @@ public sealed class CaseService(
                 });
             }
         }
+    }
+
+    /// <summary>
+    /// agent 提出变更：记成待确认的请求。属于运维已经允许「不再询问」的只读诊断命令时（docs/adr/0018），
+    /// 自动确认并等它执行完，结果直接作为工具结果返回，agent 不用等这一轮结束。
+    /// </summary>
+    private async Task<(string Status, string Output)> RequestChangeAsync(
+        long caseId, Site site, int userId, string tool, JsonObject args, CancellationToken ct)
+    {
+        bool auto = grants.Find(caseId, CommandGrantStore.KindOf(tool, args)) is not null;
+        (string status, string output, long? id) = await changes.RequestAsync(caseId, site, userId, tool, args, ct, announce: !auto);
+        if (!auto || id is not long requestId)
+        {
+            return (status, output);
+        }
+
+        if (await changeService().TryAutoRunAsync(caseId, requestId, ct) is { } result)
+        {
+            return result;
+        }
+
+        // 自动确认不了（执行器离线、现场关掉了自动确认的开关等），照常让运维确认。
+        await changes.EmitLatestAsync(requestId);
+        return (status, output);
     }
 
     private LlmOptions LlmFor(Site site) => options.LlmFor(site);

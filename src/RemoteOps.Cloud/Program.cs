@@ -44,6 +44,8 @@ builder.Services.AddSingleton<CaseEventWriter>();
 builder.Services.AddSingleton<MemoryStore>();
 builder.Services.AddSingleton<MemoryCurator>();
 builder.Services.AddSingleton<ChangeStore>();
+builder.Services.AddSingleton<CommandGrantStore>();
+builder.Services.AddSingleton<Func<ChangeService>>(sp => sp.GetRequiredService<ChangeService>);
 builder.Services.AddSingleton<CaseService>();
 builder.Services.AddSingleton<ChangeService>();
 builder.Services.AddHostedService<CaseIdleCloser>();

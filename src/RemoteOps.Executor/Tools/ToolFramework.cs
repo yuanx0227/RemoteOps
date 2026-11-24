@@ -140,13 +140,15 @@ public sealed class ToolRegistry
     private readonly Redactor _redactor;
     private readonly int _maxOutputChars;
     private readonly AuditLog _audit;
+    private readonly bool _allowAutoApproved;
 
-    public ToolRegistry(IEnumerable<ITool> tools, Redactor redactor, int maxOutputChars, AuditLog audit)
+    public ToolRegistry(IEnumerable<ITool> tools, Redactor redactor, int maxOutputChars, AuditLog audit, bool allowAutoApproved = true)
     {
         _tools = tools.ToDictionary(t => t.Definition.Name, StringComparer.Ordinal);
         _redactor = redactor;
         _maxOutputChars = maxOutputChars;
         _audit = audit;
+        _allowAutoApproved = allowAutoApproved;
     }
 
     public List<ToolDefinition> Definitions => _tools.Values.Select(t => t.Definition).ToList();
@@ -166,7 +168,7 @@ public sealed class ToolRegistry
             status = ToolStatus.Denied;
             output = $"未知工具：{call.Tool}";
         }
-        else if (tool.Definition.Risk != RiskLevel.ReadOnly && ApprovalCheck.Check(call) is { } rejected)
+        else if (tool.Definition.Risk != RiskLevel.ReadOnly && ApprovalCheck.Check(call, _allowAutoApproved) is { } rejected)
         {
             // 变更必须带运维的确认（docs/adr/0010）：agent 自己调用时没有确认，一律拒绝。
             status = ToolStatus.Denied;
@@ -227,6 +229,7 @@ public sealed class ToolRegistry
             tool = call.Tool,
             args = call.Args,
             approvedBy = call.Approval?.By,
+            autoApproved = call.Approval?.Auto == true ? true : (bool?)null,
             caseId = call.Approval?.CaseId,
             status,
             durationMs = stopwatch.ElapsedMilliseconds,
@@ -257,6 +260,7 @@ public static class ToolFactory
             new SystemEventsTool(ctx),
             new ListFilesTool(ctx),
             new ReadFileTool(ctx),
+            new SearchLogsTool(ctx),
             new ListDevicesTool(ctx),
             new PingTool(ctx),
             new CheckPortTool(ctx),
@@ -284,6 +288,7 @@ public static class ToolFactory
             tools,
             new Redactor(ctx.Options.ExtraRedactions),
             ctx.Options.MaxOutputChars,
-            new AuditLog(ctx.Options.Resolve(ctx.Options.AuditLogFile)));
+            new AuditLog(ctx.Options.Resolve(ctx.Options.AuditLogFile)),
+            ctx.Options.AllowAutoApprovedCommands);
     }
 }
