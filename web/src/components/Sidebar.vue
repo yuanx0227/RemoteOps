@@ -43,11 +43,17 @@
 
     <div class="case-list scroll-thin" v-loading="caseStore.loading && caseStore.cases.length === 0">
       <template v-for="g in groups" :key="g.key">
-        <button v-if="g.collapsible" class="group-label site" type="button" :aria-expanded="!g.collapsed" @click="toggleGroup(g.siteId)">
-          <el-icon class="chevron" :class="{ open: !g.collapsed }" :size="11"><ArrowRight /></el-icon>
-          <span class="group-name">{{ g.label }}</span>
-          <span class="group-count">{{ g.items.length }}</span>
-        </button>
+        <div v-if="g.collapsible" class="group-label site">
+          <button class="group-toggle" type="button" :aria-expanded="!g.collapsed"
+            :title="`${g.label}（${g.items.length} 条）`" @click="toggleGroup(g.siteId)">
+            <el-icon class="chevron" :class="{ open: !g.collapsed }" :size="11"><ArrowRight /></el-icon>
+            <span class="group-name">{{ g.label }}</span>
+          </button>
+          <router-link :to="{ path: '/cases', query: { site: g.siteId } }" class="icon-button small group-add"
+            :aria-label="`在${g.label}新建排查`" :title="`在${g.label}新建排查`" @click="closeDrawer">
+            <el-icon :size="14"><Plus /></el-icon>
+          </router-link>
+        </div>
         <div v-else class="group-label">{{ g.label }}</div>
         <template v-if="!g.collapsed">
           <router-link v-for="c in g.items" :key="c.id" :to="`/cases/${c.id}`" class="row case"
@@ -129,7 +135,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  ArrowLeft, ArrowRight, Box, Check, Collection, DataAnalysis, Delete, EditPen, FolderOpened, MoreFilled, Operation, Search, Setting,
+  ArrowLeft, ArrowRight, Box, Check, Collection, DataAnalysis, Delete, EditPen, FolderOpened, MoreFilled, Operation, Plus, Search, Setting,
 } from '@element-plus/icons-vue'
 import { api, session } from '../api'
 import { archiveCase, caseStore, deleteCase, groupByDate, groupBySite, loadCases, loadSites } from '../caseStore'
@@ -371,7 +377,14 @@ onBeforeUnmount(() => clearInterval(timer))
   display: flex;
   align-items: center;
   gap: 4px;
-  width: 100%;
+  padding: 10px 4px 2px 0;
+}
+.group-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -380,10 +393,19 @@ onBeforeUnmount(() => clearInterval(timer))
   color: var(--text-muted);
   cursor: pointer;
   text-align: left;
-  padding: 14px 10px 4px 6px;
+  padding: 4px 6px;
 }
-.group-label.site:hover {
+.group-toggle:hover {
   color: var(--text-secondary);
+}
+.group-add {
+  width: 24px;
+  height: 24px;
+  color: var(--text-muted);
+  text-decoration: none;
+}
+.group-add:hover {
+  color: var(--text);
 }
 .chevron {
   transition: transform 0.15s;
@@ -398,9 +420,6 @@ onBeforeUnmount(() => clearInterval(timer))
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.group-count {
-  font-variant-numeric: tabular-nums;
 }
 .case {
   min-height: 34px;

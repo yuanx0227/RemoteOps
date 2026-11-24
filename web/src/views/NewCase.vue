@@ -7,7 +7,7 @@
     <div class="body">
       <h1 class="title">要排查什么问题？</h1>
       <div class="composer-wrap">
-        <Composer v-model="question" :sending="sending" autofocus placeholder="随心输入" @send="submit">
+        <Composer ref="composer" v-model="question" :sending="sending" autofocus placeholder="随心输入" @send="submit">
           <template #left>
             <el-dropdown trigger="click" placement="top-start" :disabled="caseStore.sites.length === 0" @command="(id) => (siteId = id)">
               <button type="button" class="site-chip" :class="{ empty: !selectedSite }">
@@ -39,8 +39,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowDown, Check } from '@element-plus/icons-vue'
 import { api } from '../api'
@@ -48,7 +48,9 @@ import { caseStore, loadCases, loadSites } from '../caseStore'
 import Composer from '../components/Composer.vue'
 import SidebarToggle from '../components/SidebarToggle.vue'
 
+const route = useRoute()
 const router = useRouter()
+const composer = ref(null)
 const siteId = ref(null)
 const question = ref('')
 const sending = ref(false)
@@ -73,12 +75,25 @@ async function submit() {
 onMounted(async () => {
   try {
     const sites = caseStore.sites.length ? caseStore.sites : await loadSites()
+    if (pickSiteFromQuery()) return
     // 只有一个站点时直接选上；有多个时，如果只有一个在线就选它。
     if (sites.length === 1) siteId.value = sites[0].id
     else if (sites.filter((s) => s.online).length === 1) siteId.value = sites.find((s) => s.online).id
   } catch (e) {
     ElMessage.error(e.message)
   }
+})
+
+// 侧栏站点分组上的「+」带着 ?site=站点 ID 进来，直接选上这个站点。已经在这个页面时只是 query 变了，组件不会重建，所以要监听。
+function pickSiteFromQuery() {
+  const id = Number(route.query.site)
+  if (!id || !caseStore.sites.some((s) => s.id === id)) return false
+  siteId.value = id
+  return true
+}
+
+watch(() => route.query.site, () => {
+  if (pickSiteFromQuery()) nextTick(() => composer.value?.focus())
 })
 </script>
 
