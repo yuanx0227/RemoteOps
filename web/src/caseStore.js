@@ -7,20 +7,43 @@ export const caseStore = reactive({
   sites: [],
   loading: false,
   filter: { status: '', siteId: null, mine: false },
+  /** 侧栏正在看已归档的 case（默认列表不含已归档的）。 */
+  archived: false,
 })
 
 export async function loadCases({ silent = false } = {}) {
   if (!silent) caseStore.loading = true
+  const archived = caseStore.archived
   try {
     const q = new URLSearchParams()
     const { status, siteId, mine } = caseStore.filter
     if (status) q.set('status', status)
     if (siteId) q.set('siteId', siteId)
     if (mine) q.set('mine', 'true')
-    caseStore.cases = await api.get(`/api/cases?${q}`)
+    if (archived) q.set('archived', 'true')
+    const list = await api.get(`/api/cases?${q}`)
+    // 请求期间切换了「已归档」视图（定时刷新可能和切换撞上），丢掉过时的结果。
+    if (archived === caseStore.archived) caseStore.cases = list
   } finally {
     caseStore.loading = false
   }
+}
+
+export const archiveCase = (id, archived) => api.post(`/api/cases/${id}/${archived ? 'archive' : 'unarchive'}`)
+
+export const deleteCase = (id) => api.del(`/api/cases/${id}`)
+
+/**
+ * 按站点分组，组的顺序按组里最近更新的 case（列表本身已按更新时间倒序）。
+ * 只有一个站点时返回 null，侧栏退回按日期分组、不显示站点标题。
+ */
+export function groupBySite(cases) {
+  const map = new Map()
+  for (const c of cases) {
+    if (!map.has(c.site.id)) map.set(c.site.id, { siteId: c.site.id, label: c.site.name, items: [] })
+    map.get(c.site.id).items.push(c)
+  }
+  return map.size > 1 ? [...map.values()] : null
 }
 
 export async function loadSites() {

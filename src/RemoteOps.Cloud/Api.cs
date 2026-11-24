@@ -58,6 +58,9 @@ public static class Api
         user.MapPost("/cases/{id:long}/messages", PostMessage);
         user.MapPost("/cases/{id:long}/cancel", CancelCase);
         user.MapPost("/cases/{id:long}/close", CloseCase);
+        user.MapPost("/cases/{id:long}/archive", (long id, ClaimsPrincipal p, AppDb db, CaseService cases) => ArchiveCase(id, true, p, db, cases));
+        user.MapPost("/cases/{id:long}/unarchive", (long id, ClaimsPrincipal p, AppDb db, CaseService cases) => ArchiveCase(id, false, p, db, cases));
+        user.MapDelete("/cases/{id:long}", DeleteCase);
         user.MapPost("/cases/{id:long}/changes/{changeId:long}/approve", ApproveChange);
         user.MapPost("/cases/{id:long}/changes/{changeId:long}/reject", RejectChange);
         user.MapGet("/cases/{id:long}/stream", StreamCase);
@@ -502,14 +505,16 @@ public static class Api
         c.FailureReason,
         c.RootCause,
         c.CloseNote,
+        c.ArchivedAt,
     };
 
-    private static async Task<IResult> ListCases(ClaimsPrincipal p, AppDb db, CaseService cases, string? status, int? siteId, bool? mine)
+    private static async Task<IResult> ListCases(ClaimsPrincipal p, AppDb db, CaseService cases, string? status, int? siteId, bool? mine, bool? archived)
     {
         CurrentUser me = CurrentUser.From(p);
         IQueryable<int> visible = VisibleSites(db, me).Select(s => s.Id);
         IQueryable<Case> q = db.Cases.Include(c => c.Site).Include(c => c.User)
-            .Where(c => visible.Contains(c.SiteId));
+            .Where(c => visible.Contains(c.SiteId))
+            .WhereArchived(archived == true);
         if (!string.IsNullOrEmpty(status))
         {
             q = q.Where(c => c.Status == status);
@@ -594,9 +599,18 @@ public static class Api
             return Results.Conflict(new { message = "变更正在执行，等结果出来再追问" });
         }
 
-        return await cases.AskAsync(id, me.Id, req.Text.Trim())
-            ? Results.Accepted()
-            : Results.Conflict(new { message = "agent 正在排查，请等它答完或先停止" });
+        if (!await cases.AskAsync(id, me.Id, req.Text.Trim()))
+        {
+            return Results.Conflict(new { message = "agent 正在排查，请等它答完或先停止" });
+        }
+
+        // 在已归档的 case 里继续追问，说明它又在用了，自动取消归档。
+        if (c.ArchivedAt is not null)
+        {
+            await cases.SetArchivedAsync(id, false);
+        }
+
+        return Results.Accepted();
     }
 
     private static async Task<IResult> CancelCase(long id, ClaimsPrincipal p, AppDb db, CaseService cases)
@@ -647,6 +661,39 @@ public static class Api
         }
 
         await cases.CloseAsync(id, me.Id, req.Rating, req.FailureReason, req.RootCause?.Trim(), null);
+        return Results.Ok();
+    }
+
+    // 归档、删除和查看一样按站点授权：能看到这个 case 的人都可以操作。
+
+    private static async Task<IResult> ArchiveCase(long id, bool archived, ClaimsPrincipal p, AppDb db, CaseService cases)
+    {
+        if (await FindCaseAsync(db, CurrentUser.From(p), id) is null)
+        {
+            return Results.NotFound();
+        }
+
+        await cases.SetArchivedAsync(id, archived);
+        return Results.Ok();
+    }
+
+    private static async Task<IResult> DeleteCase(long id, ClaimsPrincipal p, AppDb db, CaseService cases, ILogger<CaseService> logger)
+    {
+        CurrentUser me = CurrentUser.From(p);
+        Case? c = await FindCaseAsync(db, me, id);
+        if (c is null)
+        {
+            return Results.NotFound();
+        }
+
+        string? error = await cases.DeleteAsync(id);
+        if (error is not null)
+        {
+            return Results.Conflict(new { message = error });
+        }
+
+        // 事件（审计记录）随 case 一起删了，留一条日志备查。
+        logger.LogInformation("{User} 删除了 case #{Id}：站点 {Site}「{Title}」", me.Username, id, c.Site!.SiteId, c.Title);
         return Results.Ok();
     }
 

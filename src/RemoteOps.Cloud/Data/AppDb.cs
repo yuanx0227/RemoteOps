@@ -121,11 +121,14 @@ public sealed class Case
 
     /// <summary>结案备注，例如「24 小时无活动，自动关闭」。</summary>
     public string? CloseNote { get; set; }
+
+    /// <summary>归档时间，为空表示没有归档。归档只是不在默认列表里显示，不影响结案状态和评估统计。</summary>
+    public DateTime? ArchivedAt { get; set; }
 }
 
 /// <summary>
 /// agent 的记忆：运维在排查中教给它的业务知识（单号规则、数据在哪张表、哪个库是历史库等），以后的排查自动带上。
-/// SiteId 为空表示全局记忆，对所有站点生效；否则只对该站点生效。记下即生效，运维可以随时在 Web 端修改、删除。
+/// SiteId 为空表示全局记忆，对所有站点生效；否则只对该站点生效。由模型自己记、自己改，每次变更都记在 <see cref="MemoryRevision"/>，运维可以在 Web 端查看、回滚。
 /// </summary>
 public sealed class Memory
 {

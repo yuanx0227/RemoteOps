@@ -34,6 +34,9 @@ namespace RemoteOps.Cloud.Data.Migrations
                     b.Property<double>("AgentSeconds")
                         .HasColumnType("double precision");
 
+                    b.Property<DateTime?>("ArchivedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("CloseNote")
                         .HasColumnType("text");
 

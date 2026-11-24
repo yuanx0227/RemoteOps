@@ -37,20 +37,52 @@
       </div>
     </nav>
 
+    <button v-if="caseStore.archived" class="row archived-head" type="button" title="返回排查列表" @click="setArchivedView(false)">
+      <el-icon :size="15"><ArrowLeft /></el-icon><span>已归档</span>
+    </button>
+
     <div class="case-list scroll-thin" v-loading="caseStore.loading && caseStore.cases.length === 0">
-      <template v-for="g in groups" :key="g.label">
-        <div class="group-label">{{ g.label }}</div>
-        <router-link v-for="c in g.items" :key="c.id" :to="`/cases/${c.id}`" class="row case"
-          :class="{ current: String(c.id) === route.params.id, closed: c.status === 'closed' }"
-          :title="`${c.title}\n${c.site.name} · #${c.id}${c.user ? ' · ' + c.user : ''}`" @click="closeDrawer">
-          <span class="case-title">{{ c.title }}</span>
-          <span v-if="c.running" class="spinner" aria-label="排查中" />
-          <el-icon v-else-if="c.status === 'closed'" class="closed-mark" :size="13"><Check /></el-icon>
-        </router-link>
+      <template v-for="g in groups" :key="g.key">
+        <button v-if="g.collapsible" class="group-label site" type="button" :aria-expanded="!g.collapsed" @click="toggleGroup(g.siteId)">
+          <el-icon class="chevron" :class="{ open: !g.collapsed }" :size="11"><ArrowRight /></el-icon>
+          <span class="group-name">{{ g.label }}</span>
+          <span class="group-count">{{ g.items.length }}</span>
+        </button>
+        <div v-else class="group-label">{{ g.label }}</div>
+        <template v-if="!g.collapsed">
+          <router-link v-for="c in g.items" :key="c.id" :to="`/cases/${c.id}`" class="row case"
+            :class="{ current: String(c.id) === route.params.id, closed: c.status === 'closed', menu: menuFor === c.id }"
+            :title="`${c.title}\n${c.site.name} · #${c.id}${c.user ? ' · ' + c.user : ''}`" @click="closeDrawer">
+            <span class="case-title">{{ c.title }}</span>
+            <span v-if="c.running" class="spinner" aria-label="排查中" />
+            <el-icon v-else-if="c.status === 'closed'" class="closed-mark" :size="13"><Check /></el-icon>
+            <span class="case-actions" @click.prevent.stop>
+              <el-dropdown trigger="click" placement="bottom-end" @command="(cmd) => onCaseCommand(cmd, c)"
+                @visible-change="(v) => (menuFor = v ? c.id : menuFor === c.id ? null : menuFor)">
+                <button class="icon-button small" type="button" aria-label="更多操作" title="更多操作">
+                  <el-icon :size="14"><MoreFilled /></el-icon>
+                </button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item :command="c.archivedAt ? 'unarchive' : 'archive'" :icon="c.archivedAt ? FolderOpened : Box">
+                      {{ c.archivedAt ? '取消归档' : '归档' }}
+                    </el-dropdown-item>
+                    <el-dropdown-item command="delete" :icon="Delete" :disabled="c.running" class="danger-item">
+                      {{ c.running ? '删除（先停止排查）' : '删除' }}
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </span>
+          </router-link>
+        </template>
       </template>
       <div v-if="!caseStore.loading && filtered.length === 0" class="empty">
-        {{ keyword || filtering ? '没有符合条件的记录' : '还没有排查记录' }}
+        {{ keyword || filtering ? '没有符合条件的记录' : caseStore.archived ? '没有已归档的记录' : '还没有排查记录' }}
       </div>
+      <button v-if="!caseStore.archived" class="row archived-entry" type="button" @click="setArchivedView(true)">
+        <el-icon :size="15"><Box /></el-icon><span>已归档</span>
+      </button>
     </div>
 
     <nav class="bottom-items">
@@ -95,10 +127,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
-import { Check, Collection, DataAnalysis, EditPen, Operation, Search, Setting } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  ArrowLeft, ArrowRight, Box, Check, Collection, DataAnalysis, Delete, EditPen, FolderOpened, MoreFilled, Operation, Search, Setting,
+} from '@element-plus/icons-vue'
 import { api, session } from '../api'
-import { caseStore, groupByDate, loadCases, loadSites } from '../caseStore'
+import { archiveCase, caseStore, deleteCase, groupByDate, groupBySite, loadCases, loadSites } from '../caseStore'
 import { closeDrawer, shell, toggleSidebar } from '../shell'
 import ThemeSwitch from './ThemeSwitch.vue'
 
@@ -115,7 +149,74 @@ const filtered = computed(() => {
   if (!k) return caseStore.cases
   return caseStore.cases.filter((c) => c.title.toLowerCase().includes(k) || c.site.name.toLowerCase().includes(k) || String(c.id) === k)
 })
-const groups = computed(() => groupByDate(filtered.value))
+// 折叠了哪些站点（站点的数据库 ID），记在本地。
+const COLLAPSED_KEY = 'remoteops-collapsed-sites'
+const collapsedSites = ref(readCollapsedSites())
+const menuFor = ref(null)
+
+function readCollapsedSites() {
+  try {
+    return JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]')
+  } catch {
+    return []
+  }
+}
+
+function toggleGroup(siteId) {
+  const set = new Set(collapsedSites.value)
+  set.has(siteId) ? set.delete(siteId) : set.add(siteId)
+  collapsedSites.value = [...set]
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsedSites.value))
+  } catch {
+    // 本地存储不可用时只在本次打开期间记住。
+  }
+}
+
+// 多个站点时按站点分组、可折叠；只有一个站点时不显示站点标题，按日期分组。搜索时展开所有组，免得结果藏在折叠的组里。
+const groups = computed(() => {
+  const bySite = groupBySite(filtered.value)
+  if (!bySite) return groupByDate(filtered.value).map((g) => ({ ...g, key: `d-${g.label}`, collapsible: false, collapsed: false }))
+  const searching = !!keyword.value.trim()
+  return bySite.map((g) => ({
+    ...g,
+    key: `s-${g.siteId}`,
+    collapsible: true,
+    collapsed: !searching && collapsedSites.value.includes(g.siteId),
+  }))
+})
+
+function setArchivedView(on) {
+  caseStore.archived = on
+  caseStore.cases = []
+  reload()
+}
+
+async function onCaseCommand(cmd, c) {
+  try {
+    if (cmd === 'archive' || cmd === 'unarchive') {
+      await archiveCase(c.id, cmd === 'archive')
+      ElMessage.success(cmd === 'archive' ? '已归档，可以在列表底部的「已归档」里找到' : '已取消归档')
+    } else if (cmd === 'delete') {
+      try {
+        await ElMessageBox.confirm(
+          '对话、排查过程和变更记录会一起删除，无法恢复，评估统计里也不再计入。从这个 case 记下的记忆会保留。',
+          `删除「${c.title}」？`,
+          { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' },
+        )
+      } catch {
+        return // 取消
+      }
+      await deleteCase(c.id)
+      ElMessage.success('已删除')
+      if (String(c.id) === route.params.id) router.push('/cases')
+    }
+    caseStore.cases = caseStore.cases.filter((x) => x.id !== c.id)
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+  loadCases({ silent: true }).catch(() => {})
+}
 
 async function reload() {
   try {
@@ -266,8 +367,76 @@ onBeforeUnmount(() => clearInterval(timer))
   color: var(--text-muted);
   padding: 14px 10px 4px;
 }
+.group-label.site {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-align: left;
+  padding: 14px 10px 4px 6px;
+}
+.group-label.site:hover {
+  color: var(--text-secondary);
+}
+.chevron {
+  transition: transform 0.15s;
+  flex-shrink: 0;
+}
+.chevron.open {
+  transform: rotate(90deg);
+}
+.group-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.group-count {
+  font-variant-numeric: tabular-nums;
+}
 .case {
   min-height: 34px;
+  padding-right: 4px;
+}
+/* 「更多操作」按钮平时隐藏，悬停、当前打开或菜单展开时显示；手机上没有悬停，一直显示。 */
+.case-actions {
+  display: none;
+  flex-shrink: 0;
+}
+.case:hover .case-actions,
+.case.current .case-actions,
+.case.menu .case-actions {
+  display: inline-flex;
+}
+@media (hover: none) {
+  .case-actions {
+    display: inline-flex;
+  }
+}
+.case-actions .icon-button {
+  width: 24px;
+  height: 24px;
+}
+:global(.el-dropdown-menu__item.danger-item:not(.is-disabled)) {
+  color: var(--el-color-danger);
+}
+.archived-head {
+  margin-top: 6px;
+  color: var(--text-secondary);
+}
+.archived-entry {
+  margin-top: 12px;
+  color: var(--text-secondary);
+  min-height: 32px;
+  font-size: 13px;
 }
 .case-title {
   flex: 1;

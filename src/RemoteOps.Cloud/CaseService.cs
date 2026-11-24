@@ -26,7 +26,14 @@ public sealed class CaseEventBus
     }
 }
 
-/// <summary>case 的业务逻辑：提问（后台运行 agent）、停止、结案、超时自动关闭。</summary>
+public static class CaseQueries
+{
+    /// <summary>archived 为 false 时只要没归档的（默认列表），为 true 时只要已归档的。</summary>
+    public static IQueryable<Case> WhereArchived(this IQueryable<Case> q, bool archived) =>
+        archived ? q.Where(c => c.ArchivedAt != null) : q.Where(c => c.ArchivedAt == null);
+}
+
+/// <summary>case 的业务逻辑：提问（后台运行 agent）、停止、结案、归档、删除、超时自动关闭。</summary>
 public sealed class CaseService(
     IDbContextFactory<AppDb> dbFactory,
     ExecutorHub hub,
@@ -135,6 +142,63 @@ public sealed class CaseService(
         {
             LearnFromRootCauseInBackground(caseId, userId, rootCause);
         }
+    }
+
+    /// <summary>归档或取消归档。归档只影响列表显示，不改结案状态，也不影响评估统计。</summary>
+    public async Task SetArchivedAsync(long caseId, bool archived)
+    {
+        await using AppDb db = await dbFactory.CreateDbContextAsync();
+        DateTime? archivedAt = archived ? DateTime.UtcNow : null;
+        await db.Cases.Where(c => c.Id == caseId).ExecuteUpdateAsync(s => s.SetProperty(c => c.ArchivedAt, archivedAt));
+    }
+
+    /// <summary>
+    /// 不能删除的原因，可以删除时返回 null。
+    /// agent 正在排查时要先停止；有变更已确认、正在现场执行时要等结果出来，否则执行结果就没地方记了。
+    /// 等待确认的变更不挡删除，删除时会先作废。
+    /// </summary>
+    public static string? DeleteBlocker(bool running, IEnumerable<string> changeStatuses)
+    {
+        if (running)
+        {
+            return "agent 正在排查，请先停止再删除";
+        }
+
+        return changeStatuses.Contains(ChangeStatus.Approved) ? "有变更正在现场执行，等结果出来再删除" : null;
+    }
+
+    /// <summary>
+    /// 彻底删除 case。事件和变更请求随 case 级联删除；从这个 case 记下的记忆保留，只是不再关联来源（外键 SetNull）。
+    /// 返回 null 表示已删除（或本来就不存在），否则返回不能删除的原因。调用方负责检查站点权限。
+    /// </summary>
+    public async Task<string?> DeleteAsync(long caseId)
+    {
+        if (await DeleteBlockerAsync(caseId) is { } blocker)
+        {
+            return blocker;
+        }
+
+        // 先把等待确认的请求作废：作废是带条件的更新，之后就不会再有人确认成功，避免删到一半又开始执行变更。
+        await changes.ExpireCaseAsync(caseId);
+        if (await DeleteBlockerAsync(caseId) is { } raced)
+        {
+            return raced;
+        }
+
+        await using (AppDb db = await dbFactory.CreateDbContextAsync())
+        {
+            await db.Cases.Where(c => c.Id == caseId).ExecuteDeleteAsync();
+        }
+
+        bus.Publish(caseId);
+        return null;
+    }
+
+    private async Task<string?> DeleteBlockerAsync(long caseId)
+    {
+        await using AppDb db = await dbFactory.CreateDbContextAsync();
+        List<string> statuses = await db.ChangeRequests.Where(c => c.CaseId == caseId).Select(c => c.Status).Distinct().ToListAsync();
+        return DeleteBlocker(IsRunning(caseId), statuses);
     }
 
     /// <summary>
