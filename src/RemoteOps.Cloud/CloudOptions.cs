@@ -95,7 +95,7 @@ public sealed class LlmOptions
     /// 模型的上下文窗口（token）。界面上按它显示上下文用量；估算用到 75% 时压缩早期内容（见 ContextManager）。
     /// 按所用模型的实际上下文长度填，自部署的小模型要改小。
     /// </summary>
-    public int ContextWindowTokens { get; set; } = 128_000;
+    public int ContextWindowTokens { get; set; } = 258_000;
 
     /// <summary>起标题、写摘要这类小任务用的配置：同一个模型，不开思考，超时更短。</summary>
     public LlmOptions ForSmallTask(int timeoutSeconds) => new()
