@@ -102,8 +102,16 @@ public sealed class ExecutorClient(ExecutorOptions options, ToolRegistry registr
         using var socket = new ClientWebSocket();
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
         var cloudUri = new Uri(options.CloudUrl);
-        socket.Options.RemoteCertificateValidationCallback =
-            (_, cert, _, errors) => CloudTls.Validate(cloudUri.Host, cert, errors);
+        socket.Options.RemoteCertificateValidationCallback = (_, cert, chain, errors) =>
+        {
+            if (CloudTls.Validate(cloudUri.Host, cert, errors))
+            {
+                return true;
+            }
+
+            Log.Warn("云端证书校验未通过：" + CloudTls.DescribeRejection(cloudUri.Host, cert, chain, errors));
+            return false;
+        };
         Log.Info($"正在连接 {options.CloudUrl}");
         await socket.ConnectAsync(cloudUri, ct);
 
