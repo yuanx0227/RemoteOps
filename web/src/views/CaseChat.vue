@@ -148,7 +148,6 @@
             <span>这个排查已结案，不能继续追问。</span>
             <el-button type="primary" link @click="router.push('/cases')">新建排查</el-button>
           </div>
-          <div class="disclaimer">agent 只读排查；它提出的变更要你确认后才会执行</div>
         </div>
       </footer>
     </template>
@@ -859,13 +858,6 @@ onBeforeUnmount(() => source?.close())
   color: var(--el-color-warning);
   background: color-mix(in srgb, var(--el-color-warning) 14%, transparent);
 }
-.disclaimer {
-  text-align: center;
-  font-size: var(--fs-aux);
-  color: var(--text-muted);
-  margin-top: 8px;
-}
-
 @media (max-width: 768px) {
   .chat-head {
     min-height: 48px;
@@ -894,9 +886,6 @@ onBeforeUnmount(() => source?.close())
   .pending-item {
     padding: 4px 6px 4px 10px;
     gap: 6px;
-  }
-  .disclaimer {
-    display: none;
   }
 }
 </style>

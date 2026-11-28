@@ -24,11 +24,9 @@
     <div class="bar">
       <div class="left">
         <template v-if="allowImages || allowFiles">
-          <el-tooltip :content="attachTip" placement="top">
-            <button type="button" class="attach" aria-label="添加附件" :disabled="disabled" @click="fileInput?.click()">
-              <el-icon :size="16"><Paperclip /></el-icon>
-            </button>
-          </el-tooltip>
+          <button type="button" class="attach" aria-label="添加附件" :disabled="disabled" @click="fileInput?.click()">
+            <el-icon :size="16"><Paperclip /></el-icon>
+          </button>
           <input ref="fileInput" type="file" :accept="acceptAttr({ images: allowImages, files: allowFiles })" multiple hidden @change="onPick" />
         </template>
         <slot name="left" />
@@ -38,7 +36,7 @@
         <span class="queue-hint">Enter 排队 · {{ modKey }} + Enter 插话</span>
         <button class="action-text" type="button" title="插进当前这一轮，agent 下一步就会看到" @click="submit('interject')">插话</button>
         <button class="action send" type="button" title="排队：agent 答完后发送（Enter）" aria-label="排队发送" @click="submit('queue')">
-          <el-icon :size="16"><Top /></el-icon>
+          <svg class="send-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
         </button>
       </template>
       <el-tooltip v-if="running" content="停止排查" placement="top">
@@ -47,7 +45,7 @@
         </button>
       </el-tooltip>
       <button v-else class="action send" type="button" :disabled="!canSend" title="发送（Enter），Shift + Enter 换行" aria-label="发送" @click="submit()">
-        <el-icon :size="16"><Top /></el-icon>
+        <svg class="send-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
       </button>
     </div>
   </div>
@@ -56,9 +54,9 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Close, Document, Loading, Paperclip, Top } from '@element-plus/icons-vue'
+import { Close, Document, Loading, Paperclip } from '@element-plus/icons-vue'
 import {
-  MAX_FILES, MAX_FILE_MB, MAX_IMAGES, acceptAttr, fileAttachment, formatSize, imageFromFile, isImageFile, isSupportedFile, uploadFile,
+  MAX_FILES, MAX_IMAGES, acceptAttr, fileAttachment, formatSize, imageFromFile, isImageFile, isSupportedFile, uploadFile,
 } from '../attachments'
 
 const model = defineModel({ type: String, default: '' })
@@ -84,11 +82,6 @@ const uploading = computed(() => attachments.value.some((a) => a.uploading))
 const imageSrcs = computed(() => attachments.value.filter((a) => a.kind === 'image').map((a) => a.src))
 const canSend = computed(() => !props.disabled && !props.sending && !uploading.value
   && (model.value.trim().length > 0 || attachments.value.length > 0))
-const attachTip = computed(() => {
-  const what = [props.allowImages && `图片（最多 ${MAX_IMAGES} 张）`, props.allowFiles && `PDF、Word、PPT、Excel、文本等文件（最多 ${MAX_FILES} 个，单个 ${MAX_FILE_MB} MB 以内）`]
-    .filter(Boolean).join('，')
-  return `添加${what}；也可以直接粘贴或拖进来`
-})
 
 const count = (kind) => attachments.value.filter((a) => a.kind === kind).length
 
@@ -298,6 +291,10 @@ defineExpose({ focus: () => input.value?.focus() })
   cursor: pointer;
   flex-shrink: 0;
 }
+/* Element Plus 的 Paperclip 图形本身偏右上（16px 下约右 0.2px、上 0.5px），挪回圆心。 */
+.attach .el-icon svg {
+  transform: translate(-0.2px, 0.5px);
+}
 .attach:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
@@ -356,6 +353,15 @@ html.dark .composer {
 .action.send {
   background: var(--accent);
   color: var(--on-accent);
+}
+.send-arrow {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .action.send:disabled {
   background: var(--border-strong);
