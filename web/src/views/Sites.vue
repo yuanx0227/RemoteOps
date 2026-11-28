@@ -24,7 +24,7 @@
         <el-table-column label="现场版本" width="100">
           <template #default="{ row }">{{ row.productVersion || '未上报' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="110">
+        <el-table-column label="操作" width="110" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEnroll(row)">接入</el-button>
             <el-button link type="danger" @click="reject(row)">拒绝</el-button>
@@ -68,7 +68,7 @@
           <span v-else class="muted">未配置</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="270" fixed="right">
+      <el-table-column label="操作" :width="shell.mobile ? 140 : 270" fixed="right" class-name="ops">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button link type="primary" @click="showTools(row)">工具</el-button>
@@ -186,6 +186,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 import { onSitesChanged } from '../caseStore'
+import { shell } from '../shell'
 
 const sites = ref([])
 const loading = ref(false)
@@ -415,6 +416,15 @@ onUnmounted(() => {
 }
 .hint {
   margin-bottom: 12px;
+}
+/* 手机上操作列收窄，四个按钮折成两行，不用左右滑到最右边才能点。 */
+:deep(.ops .cell) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+:deep(.ops .el-button) {
+  margin: 0;
 }
 </style>
 

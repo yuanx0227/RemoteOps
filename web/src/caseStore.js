@@ -62,6 +62,9 @@ export function onSitesChanged(fn) {
   if (!siteSource) {
     siteSource = new EventSource('/api/sites/stream')
     siteSource.addEventListener('changed', () => siteListeners.forEach((f) => f()))
+  } else if (siteSource.readyState === EventSource.OPEN) {
+    // 连接已经由别的页面（侧栏）建好，连上时那一次推送早就过去了，后来订阅的要自己先拉一次。
+    queueMicrotask(fn)
   }
   return () => {
     siteListeners.delete(fn)

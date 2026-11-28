@@ -3,7 +3,7 @@
     <div class="toolbar">
       <SidebarToggle />
       <h1 class="page-title">评估</h1>
-      <el-select v-model="siteId" placeholder="全部站点" clearable size="small" style="width: 160px" @change="load">
+      <el-select v-model="siteId" placeholder="全部站点" clearable size="small" class="site-select" @change="load">
         <el-option v-for="s in sites" :key="s.id" :label="s.name" :value="s.id" />
       </el-select>
       <span class="spacer" />
@@ -113,11 +113,42 @@ onMounted(async () => {
 .num.bad {
   color: var(--el-color-danger);
 }
+.site-select {
+  width: 160px;
+}
 .reasons {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   margin-bottom: 16px;
+}
+
+/* 手机：工具栏不折行（站点下拉框让出宽度），统计卡片三列、内边距收小，不用先滑过一整屏卡片才看到明细。 */
+@media (max-width: 768px) {
+  .toolbar {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+  .page-title {
+    flex-shrink: 0;
+  }
+  .site-select {
+    flex: 0 1 160px;
+    min-width: 0;
+  }
+  .toolbar .el-button {
+    flex-shrink: 0;
+  }
+  .cards {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .cards :deep(.el-card__body) {
+    padding: 10px 12px;
+  }
+  .num {
+    font-size: 20px;
+  }
 }
 </style>

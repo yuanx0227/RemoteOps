@@ -78,7 +78,8 @@
       </div>
     </div>
 
-    <el-drawer v-model="historyOpen" :title="historyFor ? `记忆 #${historyFor.id} 的变更记录` : '记忆变更记录'" size="520px">
+    <el-drawer v-model="historyOpen" :title="historyFor ? `记忆 #${historyFor.id} 的变更记录` : '记忆变更记录'" 
+      :size="shell.mobile ? '100%' : '520px'">
       <div v-loading="historyLoading" class="revisions">
         <div v-for="r in revisions" :key="r.id" class="revision">
           <div class="rev-head">
@@ -112,6 +113,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Clock, Delete, EditPen } from '@element-plus/icons-vue'
 import { api } from '../api'
 import SidebarToggle from '../components/SidebarToggle.vue'
+import { shell } from '../shell'
 
 const list = ref([])
 const sites = ref([])

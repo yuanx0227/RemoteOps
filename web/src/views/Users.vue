@@ -27,7 +27,7 @@
           <el-tag v-for="id in row.siteIds" v-else :key="id" size="small" effect="plain" class="site-tag">{{ siteName(id) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="90">
+      <el-table-column label="操作" width="90" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
         </template>

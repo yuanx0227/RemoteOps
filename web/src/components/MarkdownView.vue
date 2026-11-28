@@ -96,6 +96,9 @@ async function onClick(e) {
   padding: 0.1em 0.35em;
   margin: 0 0.1em;
   border-radius: 4px;
+  /* 窄屏上长路径会折行，每一行都保留圆角和内边距。 */
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .markdown .md-table {
   overflow-x: auto;
@@ -111,6 +114,9 @@ async function onClick(e) {
   padding: 6px 12px;
   text-align: left;
   vertical-align: top;
+  /* 不在英文单词、时间、文件名中间断行（03:01:58、collector.log）；表格放不下就左右滑动。 */
+  word-break: normal;
+  overflow-wrap: normal;
 }
 .markdown th {
   background: var(--surface-muted);

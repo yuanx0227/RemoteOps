@@ -419,6 +419,13 @@ async function act(kind, body) {
   .ap-hint {
     flex-basis: 100%;
   }
+  /* 「不再询问」单独一行，拒绝和允许并排，不会一个挤在勾选框旁边、一个掉到下一行。 */
+  .ap-grant {
+    flex-basis: 100%;
+    margin-right: 0;
+    height: auto;
+    white-space: normal;
+  }
   .ap-btn {
     flex: 1;
     justify-content: center;

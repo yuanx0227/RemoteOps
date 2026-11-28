@@ -158,3 +158,41 @@ html, body, #app {
 .scroll-thin:hover::-webkit-scrollbar-thumb {
   background: var(--border-strong);
 }
+
+/* ---------- 手机 ---------- */
+@media (max-width: 768px) {
+  /* iOS 上输入框字号小于 16px 时，一点输入框整个页面就会放大，收起键盘也不缩回去。 */
+  input,
+  textarea,
+  select,
+  .el-input__inner,
+  .el-textarea__inner,
+  .el-select__input {
+    font-size: 16px !important;
+  }
+  /* 弹窗宽度都写死在页面里（520px、640px……），手机上一律留出左右边距铺满。 */
+  .el-dialog {
+    --el-dialog-width: calc(100vw - 24px) !important;
+    --el-dialog-margin-top: 4vh !important;
+    max-width: 100%;
+  }
+  .el-message-box {
+    max-width: calc(100vw - 32px);
+  }
+  /* 弹窗里的表单：标签放到输入框上面，不再挤占一百来像素的宽度。 */
+  .el-dialog .el-form-item {
+    display: block;
+  }
+  .el-dialog .el-form-item__label {
+    display: block;
+    width: auto !important;
+    height: auto;
+    margin-bottom: 6px;
+    padding-right: 0;
+    line-height: 22px;
+    text-align: left;
+  }
+  .el-dialog .el-form-item__content {
+    margin-left: 0 !important;
+  }
+}

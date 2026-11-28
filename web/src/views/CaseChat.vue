@@ -123,7 +123,9 @@
           <!-- agent 回答期间发的消息：排队的等它答完再发，插话的等它当前这一步做完插进去（docs/adr/0016） -->
           <div v-if="kase.status === 'open' && pending.length" class="pending">
             <div v-for="p in pending" :key="p.id" class="pending-item">
-              <span class="pending-tag" :class="p.mode">{{ p.mode === 'interject' ? '插话 · 当前步骤完成后送达' : '排队 · 答完后发送' }}</span>
+              <span class="pending-tag" :class="p.mode" :title="p.mode === 'interject' ? '当前步骤完成后送达' : '答完后发送'">
+                {{ p.mode === 'interject' ? '插话' : '排队' }}<span class="pending-tag-detail">{{ p.mode === 'interject' ? ' · 当前步骤完成后送达' : ' · 答完后发送' }}</span>
+              </span>
               <span class="pending-text" :title="p.text">
                 <span v-if="p.images?.length" class="pending-images">[图片 ×{{ p.images.length }}]</span>
                 <span v-if="p.files?.length" class="pending-images">[文件 ×{{ p.files.length }}]</span>{{ p.text }}
@@ -884,6 +886,17 @@ onBeforeUnmount(() => source?.close())
   .user-images .el-image {
     width: 88px;
     height: 88px;
+  }
+  /* 底部（待发送、不再询问、输入框）尽量紧凑，键盘弹出后还能看到对话。 */
+  .pending-tag-detail {
+    display: none;
+  }
+  .pending-item {
+    padding: 4px 6px 4px 10px;
+    gap: 6px;
+  }
+  .disclaimer {
+    display: none;
   }
 }
 </style>
