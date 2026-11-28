@@ -5,6 +5,7 @@ import 'element-plus/dist/index.css'
 import 'element-plus/theme-chalk/dark/css-vars.css'
 import './style.css'
 import './theme'
+import './viewport'
 import App from './App.vue'
 import { router } from './router'
 

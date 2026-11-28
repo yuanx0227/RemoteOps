@@ -180,7 +180,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, CopyDocument, Document, MoreFilled, WarningFilled } from '@element-plus/icons-vue'
@@ -322,6 +322,23 @@ function onScroll() {
   const el = scroller.value
   if (el) stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
 }
+
+/**
+ * 对话区高度变了（手机输入法弹出、收起，输入框变成多行，待发送消息增减）时，保持底边对齐：
+ * 原来看到的最下面那段还在最下面，不会被键盘盖住、要往下翻才看得到。
+ */
+let lastHeight = 0
+const resizeObserver = new ResizeObserver(() => {
+  const el = scroller.value
+  if (!el) return
+  if (lastHeight) el.scrollTop += lastHeight - el.clientHeight
+  lastHeight = el.clientHeight
+})
+watch(scroller, (el, old) => {
+  if (old) resizeObserver.unobserve(old)
+  lastHeight = 0
+  if (el) resizeObserver.observe(el)
+})
 
 function scrollToBottom(force = false) {
   nextTick(() => {
@@ -495,7 +512,10 @@ onMounted(async () => {
   }
 })
 
-onBeforeUnmount(() => source?.close())
+onBeforeUnmount(() => {
+  source?.close()
+  resizeObserver.disconnect()
+})
 </script>
 
 <style scoped>

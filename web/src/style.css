@@ -59,13 +59,22 @@ html.dark {
 html, body, #app {
   margin: 0;
   height: 100%;
-  /* 手机浏览器地址栏和键盘会改变可见高度，dvh 跟着变，输入框不会被挡住。 */
+  /* 手机浏览器地址栏收起、展开时 dvh 跟着变。键盘弹出时 dvh 不变，由下面 #app 的规则处理。 */
   height: 100dvh;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
   font-size: var(--fs-ui);
   background: var(--page-bg);
   color: var(--text);
   -webkit-font-smoothing: antialiased;
+}
+/* 界面固定在可见区域里：高度和偏移来自 visualViewport（见 viewport.js），输入法弹出时缩到键盘上方，不会被整页推走。 */
+#app {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--vv-top, 0px);
+  height: var(--vv-height, 100dvh);
+  overflow-y: auto;
 }
 * {
   box-sizing: border-box;
