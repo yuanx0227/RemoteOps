@@ -60,6 +60,7 @@ public sealed class CaseService(
     MemoryStore memory,
     ChangeStore changes,
     CommandGrantStore grants,
+    CaseAttachmentStore attachments,
     // ChangeService 依赖 CaseService（执行完开下一轮），这里要用它自动确认命令，只能延后取，避免循环依赖。
     Func<ChangeService> changeService,
     ILogger<CaseService> logger)
@@ -80,14 +81,17 @@ public sealed class CaseService(
 
     /// <summary>
     /// 提交一个问题。agent 空闲时马上开一轮；正在回答时按 mode 排队或插话（docs/adr/0016）。
+    /// attached：附带的图片和文件，已经由 <see cref="CaseAttachmentStore"/> 存进这个 case（docs/adr/0020）。
     /// </summary>
-    public async Task<AskOutcome> AskAsync(long caseId, int userId, string question, string mode = InputMode.Queue)
+    public async Task<AskOutcome> AskAsync(
+        long caseId, int userId, string question, string mode = InputMode.Queue, Attachments? attached = null)
     {
+        Attachments att = attached ?? Attachments.None;
         if (TryBeginTurn(caseId) is { } cts)
         {
             try
             {
-                await EmitAsync(caseId, CaseEventKind.User, new { text = question, userId });
+                await EmitAsync(caseId, CaseEventKind.User, new { text = question, userId, images = att.Images, files = att.Files });
             }
             catch
             {
@@ -95,11 +99,11 @@ public sealed class CaseService(
                 throw;
             }
 
-            _ = Task.Run(() => RunTurnAsync(caseId, userId, question, cts));
+            _ = Task.Run(() => RunTurnAsync(caseId, userId, question, att, cts));
             return AskOutcome.Started;
         }
 
-        if (_inbox.Add(caseId, question, userId, InputMode.IsValid(mode) ? mode : InputMode.Queue) is null)
+        if (_inbox.Add(caseId, question, userId, InputMode.IsValid(mode) ? mode : InputMode.Queue, att) is null)
         {
             return AskOutcome.QueueFull;
         }
@@ -152,6 +156,7 @@ public sealed class CaseService(
 
         string question;
         int userId;
+        Attachments attached = Attachments.None;
         try
         {
             bool open;
@@ -171,11 +176,15 @@ public sealed class CaseService(
             {
                 foreach (PendingInput input in inputs)
                 {
-                    await EmitAsync(caseId, CaseEventKind.User, new { text = input.Text, userId = input.UserId });
+                    await EmitAsync(caseId, CaseEventKind.User, new
+                    {
+                        text = input.Text, userId = input.UserId, images = input.Attachments.Images, files = input.Attachments.Files,
+                    });
                 }
 
-                question = string.Join("\n\n", inputs.Select(i => i.Text));
+                question = string.Join("\n\n", inputs.Select(i => i.Text).Where(t => t.Length > 0));
                 userId = inputs[^1].UserId;
+                attached = Attachments.Combine(inputs.Select(i => i.Attachments));
             }
             else
             {
@@ -198,7 +207,7 @@ public sealed class CaseService(
             throw;
         }
 
-        _ = Task.Run(() => RunTurnAsync(caseId, userId, question, cts));
+        _ = Task.Run(() => RunTurnAsync(caseId, userId, question, attached, cts));
         return true;
     }
 
@@ -350,6 +359,15 @@ public sealed class CaseService(
             await db.Cases.Where(c => c.Id == caseId).ExecuteDeleteAsync();
         }
 
+        try
+        {
+            attachments.DeleteCase(caseId);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "删除 case {CaseId} 的附件失败", caseId);
+        }
+
         bus.Publish(caseId);
         return null;
     }
@@ -494,7 +512,7 @@ public sealed class CaseService(
         }
     }
 
-    private async Task RunTurnAsync(long caseId, int userId, string question, CancellationTokenSource cts)
+    private async Task RunTurnAsync(long caseId, int userId, string question, Attachments attached, CancellationTokenSource cts)
     {
         JsonArray history = new();
         TurnStats stats = new(0, 0);
@@ -526,7 +544,7 @@ public sealed class CaseService(
             if (executorTools.Count == 0 && cloudTools.Count == 0)
             {
                 string offline = $"站点 {site.Name} 的执行器当前不在线，这个站点也没有配置产品代码仓库，暂时无法排查。请确认现场执行器是否在运行、网络是否正常。";
-                history.Add(new JsonObject { ["role"] = "user", ["content"] = question });
+                history.Add(new JsonObject { ["role"] = "user", ["content"] = MessageAttachments.UserContent(question, attached) });
                 history.Add(new JsonObject { ["role"] = "assistant", ["content"] = offline });
                 await EmitAsync(caseId, CaseEventKind.Answer, new { text = offline });
                 return;
@@ -548,8 +566,10 @@ public sealed class CaseService(
                 hub, llm, LlmFor(site), site, prompt, executorTools, cloudTools,
                 (kind, data) => EmitAsync(caseId, kind, data),
                 (tool, args, ct) => RequestChangeAsync(caseId, site, userId, tool, args, ct),
-                () => _inbox.TakeInterjections(caseId));
-            stats = await agent.RunAsync(history, question, cts.Token);
+                () => _inbox.TakeInterjections(caseId),
+                new CaseAttachmentResolver(attachments, llm, LlmFor(site), caseId,
+                    text => EmitAsync(caseId, CaseEventKind.Progress, new { text })));
+            stats = await agent.RunAsync(history, question, attached, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {

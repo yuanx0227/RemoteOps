@@ -39,6 +39,8 @@ builder.Services.AddSingleton<ExecutorHub>();
 builder.Services.AddSingleton(new LlmClient(new HttpClient { Timeout = Timeout.InfiniteTimeSpan }));
 builder.Services.AddSingleton(new KnowledgeStore(Path.Combine(contentRoot, options.KnowledgeDir), options.MaxKnowledgeChars));
 builder.Services.AddSingleton(sp => new CodeSnapshotService(options, contentRoot, sp.GetRequiredService<ILogger<CodeSnapshotService>>()));
+builder.Services.AddSingleton(new CaseAttachmentStore(
+    Path.IsPathRooted(options.AttachmentDir) ? options.AttachmentDir : Path.Combine(contentRoot, options.AttachmentDir)));
 builder.Services.AddSingleton<CaseEventBus>();
 builder.Services.AddSingleton<CaseEventWriter>();
 builder.Services.AddSingleton<MemoryStore>();

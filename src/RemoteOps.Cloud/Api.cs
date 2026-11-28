@@ -12,16 +12,20 @@ namespace RemoteOps.Cloud;
 
 public sealed record LoginRequest(string Username, string Password);
 public sealed record ChangePasswordRequest(string OldPassword, string NewPassword);
-public sealed record CreateCaseRequest(int SiteId, string Question);
-/// <summary>Mode：agent 正在回答时怎么处理，queue（默认）或 interject（docs/adr/0016）。</summary>
-public sealed record MessageRequest(string Text, string? Mode = null);
+/// <summary>
+/// 附件（docs/adr/0020）：Images 每项是 base64 data URL，或这个 case 里已有的图片编号；
+/// Files 每项是 POST /api/uploads 返回的令牌，或这个 case 里已有的文件编号（撤回后重新发送）。
+/// </summary>
+public sealed record CreateCaseRequest(int SiteId, string? Question, List<string>? Images = null, List<string>? Files = null);
+/// <summary>Mode：agent 正在回答时怎么处理，queue（默认）或 interject（docs/adr/0016）。Images、Files 同上。</summary>
+public sealed record MessageRequest(string? Text, string? Mode = null, List<string>? Images = null, List<string>? Files = null);
 public sealed record ApproveRequest(bool Grant = false);
 public sealed record CloseCaseRequest(string Rating, string? FailureReason, string? RootCause);
 
 public sealed record SiteRequest(
     string SiteId, string Name, List<string>? Aliases, string? Description,
     string? RepoType, string? RepoUrl, string? RepoBranch, string? TagPattern, string? DocsPath,
-    string? LlmBaseUrl, string? LlmModel, string? LlmApiKeyEnv, string? LlmThinking, string? LlmReasoningEffort);
+    string? LlmBaseUrl, string? LlmModel, string? LlmApiKeyEnv, string? LlmThinking, string? LlmReasoningEffort, bool LlmImages = false);
 
 /// <summary>接入一个待接入的执行器：ExistingSiteId 有值时绑定到已有站点（会更换它的令牌），否则用 SiteId、Name 新建站点。</summary>
 public sealed record EnrollRequest(string? PairingCode, int? ExistingSiteId, string? SiteId, string? Name);
@@ -62,6 +66,8 @@ public static class Api
         user.MapPost("/cases", CreateCase);
         user.MapGet("/cases/{id:long}", GetCase);
         user.MapPost("/cases/{id:long}/messages", PostMessage);
+        user.MapGet("/cases/{id:long}/attachments/{attachmentId}", GetAttachment);
+        user.MapPost("/uploads", UploadFile);
         user.MapPost("/cases/{id:long}/cancel", CancelCase);
         user.MapDelete("/cases/{id:long}/pending/{pendingId}", WithdrawPending);
         user.MapPost("/cases/{id:long}/pending/{pendingId}/interject", InterjectPending);
@@ -349,7 +355,7 @@ public static class Api
     private static IQueryable<Site> VisibleSites(AppDb db, CurrentUser me) =>
         me.IsAdmin ? db.Sites : db.Sites.Where(s => db.UserSites.Any(us => us.UserId == me.Id && us.SiteId == s.Id));
 
-    private static object SiteState(Site s, ExecutorHub hub)
+    private static object SiteState(Site s, ExecutorHub hub, CloudOptions options)
     {
         ExecutorConnection? c = hub.Get(s.SiteId);
         return new
@@ -369,13 +375,17 @@ public static class Api
             allowChanges = c?.Tools.Any(t => t.Risk == RiskLevel.Change),
             // 是否允许 agent 提出执行任意命令（executor.json 的 allowShell）
             allowShell = c?.Tools.Any(t => t.Name == "run_command" && t.Risk == RiskLevel.Change),
+            // 这个站点用的模型能不能看图，决定输入框能不能附图（docs/adr/0020）
+            imageInput = options.LlmFor(s).SupportsImages,
+            // 能不能附文件（交给 DeepSeek Files API 解析）
+            fileInput = options.LlmFor(s).SupportsFiles,
         };
     }
 
-    private static async Task<IResult> ListSites(ClaimsPrincipal p, AppDb db, ExecutorHub hub)
+    private static async Task<IResult> ListSites(ClaimsPrincipal p, AppDb db, ExecutorHub hub, CloudOptions options)
     {
         List<Site> sites = await VisibleSites(db, CurrentUser.From(p)).OrderBy(s => s.Name).ToListAsync();
-        return Results.Ok(sites.Select(s => SiteState(s, hub)));
+        return Results.Ok(sites.Select(s => SiteState(s, hub, options)));
     }
 
     private static async Task<IResult> SiteTools(int id, ClaimsPrincipal p, AppDb db, ExecutorHub hub)
@@ -396,7 +406,7 @@ public static class Api
         return Results.Ok(tools);
     }
 
-    private static async Task<IResult> AdminListSites(AppDb db, ExecutorHub hub)
+    private static async Task<IResult> AdminListSites(AppDb db, ExecutorHub hub, CloudOptions options)
     {
         List<Site> sites = await db.Sites.OrderBy(s => s.Name).ToListAsync();
         // 删除站点时告诉管理员会连带删掉多少排查和变更记录。
@@ -406,7 +416,7 @@ public static class Api
             .Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count);
         return Results.Ok(sites.Select(s => new
         {
-            state = SiteState(s, hub),
+            state = SiteState(s, hub, options),
             caseCount = caseCounts.GetValueOrDefault(s.Id),
             changeCount = changeCounts.GetValueOrDefault(s.Id),
             s.Description,
@@ -420,6 +430,7 @@ public static class Api
             s.LlmApiKeyEnv,
             s.LlmThinking,
             s.LlmReasoningEffort,
+            s.LlmImages,
         }));
     }
 
@@ -460,6 +471,7 @@ public static class Api
         s.LlmApiKeyEnv = N(r.LlmApiKeyEnv);
         s.LlmThinking = N(r.LlmThinking);
         s.LlmReasoningEffort = N(r.LlmReasoningEffort);
+        s.LlmImages = r.LlmImages;
     }
 
     private static async Task<IResult> CreateSite(SiteRequest req, AppDb db)
@@ -765,31 +777,151 @@ public static class Api
         return Results.Ok(list.Select(c => CaseSummary(c, cases)));
     }
 
-    private static async Task<IResult> CreateCase(CreateCaseRequest req, ClaimsPrincipal p, AppDb db, CaseService cases)
+    private static async Task<IResult> CreateCase(
+        CreateCaseRequest req, ClaimsPrincipal p, AppDb db, CaseService cases, CaseAttachmentStore store, CloudOptions options)
     {
         CurrentUser me = CurrentUser.From(p);
-        if (string.IsNullOrWhiteSpace(req.Question))
+        string question = req.Question?.Trim() ?? "";
+        bool hasAttachments = req.Images is { Count: > 0 } || req.Files is { Count: > 0 };
+        if (question.Length == 0 && !hasAttachments)
         {
             return Results.BadRequest(new { message = "请描述问题" });
         }
 
-        if (!await VisibleSites(db, me).AnyAsync(s => s.Id == req.SiteId))
+        Site? site = await VisibleSites(db, me).FirstOrDefaultAsync(s => s.Id == req.SiteId);
+        if (site is null)
         {
             return Results.BadRequest(new { message = "没有这个站点的权限" });
         }
 
-        string question = req.Question.Trim();
+        if (AttachmentError(site, options, req.Images, req.Files) is { } attachmentError)
+        {
+            return Results.BadRequest(new { message = attachmentError });
+        }
+
+        string title = question.Length > 0 ? question : req.Files is { Count: > 0 } ? req.Files.Count + " 个附件" : "（图片）";
         var c = new Case
         {
             SiteId = req.SiteId,
             UserId = me.Id,
-            Title = question.Length <= 40 ? question : question[..40] + "…",
+            Title = title.Length <= 40 ? title : title[..40] + "…",
         };
         db.Cases.Add(c);
         await db.SaveChangesAsync();
-        await cases.AskAsync(c.Id, me.Id, question);
-        cases.GenerateTitleInBackground(c.Id, question);
+
+        // 附件按 case 存放，有了 case 编号才能保存；保存失败就把刚建的 case 删掉，免得留下一个空 case。
+        Attachments attached;
+        try
+        {
+            attached = new Attachments(store.AcceptImages(c.Id, req.Images), store.AcceptFiles(c.Id, me.Id, req.Files));
+        }
+        catch (AttachmentException ex)
+        {
+            store.DeleteCase(c.Id);
+            await db.Cases.Where(x => x.Id == c.Id).ExecuteDeleteAsync();
+            return Results.BadRequest(new { message = ex.Message });
+        }
+
+        if (question.Length == 0 && attached.Files.Count > 0)
+        {
+            // 只发了文件时用文件名当临时标题。
+            string names = string.Join("、", attached.Files.Select(f => f.Name));
+            string fileTitle = names.Length <= 40 ? names : names[..40] + "…";
+            await db.Cases.Where(x => x.Id == c.Id).ExecuteUpdateAsync(x => x.SetProperty(y => y.Title, fileTitle));
+        }
+
+        await cases.AskAsync(c.Id, me.Id, question, attached: attached);
+        if (question.Length > 0)
+        {
+            cases.GenerateTitleInBackground(c.Id, question);
+        }
+
         return Results.Ok(new { c.Id });
+    }
+
+    /// <summary>附件的检查：模型能不能看图、能不能读文件，数量是否超限。可以附时返回 null。</summary>
+    private static string? AttachmentError(Site site, CloudOptions options, List<string>? images, List<string>? files)
+    {
+        LlmOptions llm = options.LlmFor(site);
+        if (images is { Count: > 0 } && !llm.SupportsImages)
+        {
+            return "这个站点使用的模型不能看图，请用文字描述";
+        }
+
+        if (files is { Count: > 0 } && !llm.SupportsFiles)
+        {
+            return "这个站点使用的模型不能读文件，请把需要的内容粘贴成文字";
+        }
+
+        if (images?.Count > CaseAttachmentStore.MaxImagesPerMessage)
+        {
+            return $"一条消息最多附 {CaseAttachmentStore.MaxImagesPerMessage} 张图片";
+        }
+
+        return files?.Count > CaseAttachmentStore.MaxFilesPerMessage ? $"一条消息最多附 {CaseAttachmentStore.MaxFilesPerMessage} 个文件" : null;
+    }
+
+    /// <summary>
+    /// 暂存一个要附在消息里的文件（docs/adr/0020），返回发消息时用的令牌。新建排查时还没有 case，所以先单独上传。
+    /// 只在本地暂存，发消息、agent 开始这一轮时才上传给 DeepSeek 解析。
+    /// </summary>
+    private static async Task<IResult> UploadFile(HttpContext http, ClaimsPrincipal p, CaseAttachmentStore store)
+    {
+        // 默认请求体上限 30 MB，加上 multipart 的开销放宽一点；单个文件的上限由 StageAsync 检查。
+        if (http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+        {
+            limit.MaxRequestBodySize = CaseAttachmentStore.MaxFileBytes + 1024 * 1024;
+        }
+
+        if (!http.Request.HasFormContentType)
+        {
+            return Results.BadRequest(new { message = "请用表单上传文件" });
+        }
+
+        IFormCollection form;
+        try
+        {
+            form = await http.Request.ReadFormAsync(http.RequestAborted);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or Microsoft.AspNetCore.Http.BadHttpRequestException)
+        {
+            return Results.BadRequest(new { message = $"文件太大，单个文件不能超过 {CaseAttachmentStore.MaxFileBytes / 1024 / 1024} MB" });
+        }
+
+        if (form.Files.Count != 1)
+        {
+            return Results.BadRequest(new { message = "一次上传一个文件" });
+        }
+
+        IFormFile file = form.Files[0];
+        try
+        {
+            await using Stream content = file.OpenReadStream();
+            (string token, string name, long size) = await store.StageAsync(CurrentUser.From(p).Id, file.FileName, content, http.RequestAborted);
+            return Results.Ok(new { token, name, size });
+        }
+        catch (AttachmentException ex)
+        {
+            return Results.BadRequest(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>页面上显示图片、下载文件。按 case 的权限检查。</summary>
+    private static async Task<IResult> GetAttachment(long id, string attachmentId, ClaimsPrincipal p, AppDb db, CaseAttachmentStore store)
+    {
+        if (await FindCaseAsync(db, CurrentUser.From(p), id) is null)
+        {
+            return Results.NotFound();
+        }
+
+        if (store.Open(id, attachmentId) is not { } a)
+        {
+            return Results.NotFound();
+        }
+
+        // 附件编号对应的内容不会变，浏览器可以一直缓存。
+        return Results.File(a.Path, a.ContentType, a.DownloadName,
+            entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{attachmentId}\""));
     }
 
     private static async Task<IResult> GetCase(long id, ClaimsPrincipal p, AppDb db, CaseService cases)
@@ -806,7 +938,8 @@ public static class Api
 
     private static object EventDto(CaseEvent e) => new { e.Id, e.Time, e.Kind, data = JsonNode.Parse(e.Data) };
 
-    private static async Task<IResult> PostMessage(long id, MessageRequest req, ClaimsPrincipal p, AppDb db, CaseService cases)
+    private static async Task<IResult> PostMessage(
+        long id, MessageRequest req, ClaimsPrincipal p, AppDb db, CaseService cases, CaseAttachmentStore store, CloudOptions options)
     {
         CurrentUser me = CurrentUser.From(p);
         Case? c = await FindCaseAsync(db, me, id);
@@ -820,14 +953,30 @@ public static class Api
             return Results.BadRequest(new { message = "case 已结案。新问题请新建一个 case" });
         }
 
-        if (string.IsNullOrWhiteSpace(req.Text))
+        string text = req.Text?.Trim() ?? "";
+        if (text.Length == 0 && req.Images is not { Count: > 0 } && req.Files is not { Count: > 0 })
         {
             return Results.BadRequest(new { message = "内容不能为空" });
         }
 
+        if (AttachmentError(c.Site!, options, req.Images, req.Files) is { } attachmentError)
+        {
+            return Results.BadRequest(new { message = attachmentError });
+        }
+
+        Attachments attached;
+        try
+        {
+            attached = new Attachments(store.AcceptImages(id, req.Images), store.AcceptFiles(id, me.Id, req.Files));
+        }
+        catch (AttachmentException ex)
+        {
+            return Results.BadRequest(new { message = ex.Message });
+        }
+
         // agent 正在回答时默认排队，也可以插话（docs/adr/0016）。
         string mode = InputMode.IsValid(req.Mode) ? req.Mode! : InputMode.Queue;
-        AskOutcome outcome = await cases.AskAsync(id, me.Id, req.Text.Trim(), mode);
+        AskOutcome outcome = await cases.AskAsync(id, me.Id, text, mode, attached);
         if (outcome == AskOutcome.QueueFull)
         {
             return Results.Conflict(new { message = $"已经有 {CaseInbox.MaxPerCase} 条消息在等 agent 处理，请等它答完或先停止" });
@@ -842,7 +991,8 @@ public static class Api
         return Results.Accepted(value: new { queued = outcome == AskOutcome.Queued });
     }
 
-    private static object PendingDto(PendingInput i) => new { i.Id, i.Text, i.Mode, i.UserId, i.At };
+    private static object PendingDto(PendingInput i) =>
+        new { i.Id, i.Text, i.Mode, i.UserId, i.At, i.Attachments.Images, i.Attachments.Files };
 
     private static async Task<IResult> WithdrawPending(long id, string pendingId, ClaimsPrincipal p, AppDb db, CaseService cases)
     {
@@ -854,7 +1004,7 @@ public static class Api
         PendingInput? removed = cases.Withdraw(id, pendingId);
         return removed is null
             ? Results.BadRequest(new { message = "这条消息已经交给 agent 了" })
-            : Results.Ok(new { removed.Text });
+            : Results.Ok(new { removed.Text, removed.Attachments.Images, removed.Attachments.Files });
     }
 
     private static async Task<IResult> InterjectPending(long id, string pendingId, ClaimsPrincipal p, AppDb db, CaseService cases)
@@ -877,7 +1027,7 @@ public static class Api
 
         // 还没交给 agent 的消息一并取消，返回给界面放回输入框。
         List<PendingInput> withdrawn = cases.Cancel(id);
-        return Results.Ok(new { withdrawn = withdrawn.Select(i => i.Text) });
+        return Results.Ok(new { withdrawn = withdrawn.Select(i => new { i.Text, i.Attachments.Images, i.Attachments.Files }) });
     }
 
     private static async Task<IResult> CloseCase(long id, CloseCaseRequest req, ClaimsPrincipal p, AppDb db, CaseService cases, ChangeService changes)

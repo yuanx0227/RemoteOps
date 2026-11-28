@@ -55,6 +55,9 @@ public sealed class Site
     public string? LlmThinking { get; set; }
     public string? LlmReasoningEffort { get; set; }
 
+    /// <summary>覆盖的模型能不能看图（docs/adr/0020）。只在 LlmBaseUrl 有值时生效，默认不能。</summary>
+    public bool LlmImages { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 

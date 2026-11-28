@@ -213,8 +213,19 @@ agent 查到「服务停了」这类问题、或者运维让它启动 / 重启�
 
 第一轮测试：挑 20 个过去真实发生过、已知根因的故障，把运维当时接到的原话输入给 agent，不要额外提示。看「没答对的原因」哪一类最多，就知道下一步该补什么。
 
+## 附图片和文件（ADR-0020）
+
+新建排查和追问时可以附截图和文件：点输入框左下角的回形针按钮、直接粘贴，或者拖进输入框。一条消息最多 6 张图片、5 个文件（单个 30 MB 以内）。文件支持 PDF、Word、PowerPoint、Excel、CSV、Markdown、TXT、JSON，以及日志和常见配置文件。
+
+- 图片随消息发出，调用模型时转成 base64。
+- 文件不在我们这边解析：agent 开始这一轮时上传给 DeepSeek 官方的 Files API，由它解析（PDF、Word、PPT 按页计费），对话里用 file_id 引用。DeepSeek 那边保留 7 天，过期后再用到会自动重新上传。
+- 原件都存在云端的 `AttachmentDir`（默认程序目录下的 `attachments/`，每个 case 一个子目录），对话历史里只记编号；删除 case 时一并删除。备份云端时记得带上这个目录。
+- 附件不经过执行器的脱敏，原样交给模型，敏感资料要运维自己判断能不能发。
+
+能不能附由 `Llm:SupportsImages`、`Llm:SupportsFiles` 决定（默认都是 `true`；DeepSeek 只有 Flash 系列支持，换成不支持的模型时改成 `false`）。站点单独配了模型接口时，看图按站点的「能看图」开关（默认关），附文件只有接口仍是 `api.deepseek.com` 时才能用。不能用时输入框不接收这类附件。
+
 ## 换成自己部署的模型
 
-模型服务提供 OpenAI 兼容接口并支持工具调用即可（例如 vLLM、SGLang 部署的 DeepSeek）。全局默认在 `appsettings.json` 的 `RemoteOps:Llm` 里改；某个站点要求数据不出厂，就在「站点管理」里给它单独填模型的接口地址（思考模式、思考强度填 `-` 表示不发送这两个 DeepSeek 专有参数）。
+模型服务提供 OpenAI 兼容接口并支持工具调用即可（例如 vLLM、SGLang 部署的 DeepSeek）。全局默认在 `appsettings.json` 的 `RemoteOps:Llm` 里改；某个站点要求数据不出厂，就在「站点管理」里给它单独填模型的接口地址（思考模式、思考强度填 `-` 表示不发送这两个 DeepSeek 专有参数；模型支持图片输入时打开「能看图」）。
 
 > 关于 DeepSeek 官方 API：带工具调用时，思考模式要求把模型返回的完整 assistant 消息（含 `reasoning_content`）原样带回后续请求，代码里已经这样处理。

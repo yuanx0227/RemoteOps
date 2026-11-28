@@ -14,6 +14,9 @@ public sealed class CloudOptions
     /// <summary>知识库目录：common/ 放通用知识，&lt;siteId&gt;/ 放站点专属知识，都是 Markdown。</summary>
     public string KnowledgeDir { get; set; } = "knowledge";
 
+    /// <summary>运维在 case 里发的图片和文件的存放目录，每个 case 一个子目录（docs/adr/0020）。相对路径相对于程序目录。</summary>
+    public string AttachmentDir { get; set; } = "attachments";
+
     /// <summary>知识库放进提示词的最大字符数。</summary>
     public int MaxKnowledgeChars { get; set; } = 20000;
 
@@ -66,6 +69,9 @@ public sealed class CloudOptions
             MaxToolRounds = global.MaxToolRounds,
             TimeoutSeconds = global.TimeoutSeconds,
             ContextWindowTokens = global.ContextWindowTokens,
+            // 私有化部署的模型多半不能看图，站点覆盖时单独开；文件要用 DeepSeek 官方的 Files API，只有覆盖的仍是官方接口时才能用（docs/adr/0020）。
+            SupportsImages = site.LlmImages,
+            SupportsFiles = global.SupportsFiles && LlmOptions.IsDeepSeekOfficial(site.LlmBaseUrl),
         };
     }
 }
@@ -97,6 +103,21 @@ public sealed class LlmOptions
     /// </summary>
     public int ContextWindowTokens { get; set; } = 258_000;
 
+    /// <summary>
+    /// 模型能不能看图（docs/adr/0020）。DeepSeek 只有 Flash 系列支持图片输入，换成不支持的模型时要改成 false：
+    /// 界面上不再允许附图，历史里的图片换成一段说明文字发给模型。
+    /// </summary>
+    public bool SupportsImages { get; set; } = true;
+
+    /// <summary>
+    /// 能不能附文件（docs/adr/0020）：PDF、Word、PPT、Excel、文本等上传给 DeepSeek Files API 解析，只有官方接口和 Flash 模型支持。
+    /// 换成自己部署的模型或不支持的模型时改成 false。
+    /// </summary>
+    public bool SupportsFiles { get; set; } = true;
+
+    public static bool IsDeepSeekOfficial(string? baseUrl) =>
+        Uri.TryCreate(baseUrl, UriKind.Absolute, out Uri? uri) && uri.Host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>起标题、写摘要这类小任务用的配置：同一个模型，不开思考，超时更短。</summary>
     public LlmOptions ForSmallTask(int timeoutSeconds) => new()
     {
@@ -108,6 +129,8 @@ public sealed class LlmOptions
         MaxToolRounds = 0,
         TimeoutSeconds = Math.Min(TimeoutSeconds, timeoutSeconds),
         ContextWindowTokens = ContextWindowTokens,
+        SupportsImages = SupportsImages,
+        SupportsFiles = SupportsFiles,
     };
 }
 

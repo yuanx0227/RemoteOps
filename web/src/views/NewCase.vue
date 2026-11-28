@@ -7,7 +7,8 @@
     <div class="body">
       <h1 class="title">要排查什么问题？</h1>
       <div class="composer-wrap">
-        <Composer ref="composer" v-model="question" :sending="sending" autofocus placeholder="随心输入" @send="submit">
+        <Composer ref="composer" v-model="question" v-model:attachments="attachments" :sending="sending" autofocus placeholder="随心输入"
+          :allow-images="!!selectedSite?.imageInput" :allow-files="!!selectedSite?.fileInput" @send="submit">
           <template #left>
             <el-dropdown trigger="click" placement="top-start" :disabled="caseStore.sites.length === 0" @command="(id) => (siteId = id)">
               <button type="button" class="site-chip" :class="{ empty: !selectedSite }">
@@ -46,6 +47,7 @@ import { ArrowDown, Check } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { caseStore, loadCases, loadSites } from '../caseStore'
 import Composer from '../components/Composer.vue'
+import { attachmentBody } from '../attachments'
 import SidebarToggle from '../components/SidebarToggle.vue'
 
 const route = useRoute()
@@ -53,16 +55,18 @@ const router = useRouter()
 const composer = ref(null)
 const siteId = ref(null)
 const question = ref('')
+const attachments = ref([])
 const sending = ref(false)
 const selectedSite = computed(() => caseStore.sites.find((s) => s.id === siteId.value))
 
 async function submit() {
   if (!siteId.value) return ElMessage.warning('先选择要排查的站点')
-  if (!question.value.trim()) return
+  if (!question.value.trim() && !attachments.value.length) return
   sending.value = true
   try {
-    const { id } = await api.post('/api/cases', { siteId: siteId.value, question: question.value })
+    const { id } = await api.post('/api/cases', { siteId: siteId.value, question: question.value, ...attachmentBody(attachments.value) })
     question.value = ''
+    attachments.value = []
     loadCases({ silent: true }).catch(() => {})
     router.push(`/cases/${id}`)
   } catch (e) {

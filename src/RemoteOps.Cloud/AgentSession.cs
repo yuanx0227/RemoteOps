@@ -32,7 +32,8 @@ public sealed class AgentSession(
     IReadOnlyList<ICloudTool> cloudTools,
     EmitEvent emit,
     RequestChange requestChange,
-    TakeInterjections? takeInterjections = null)
+    TakeInterjections? takeInterjections = null,
+    IAttachmentResolver? attachments = null)
 {
     private const int MaxCloudOutputChars = 8000;
 
@@ -47,11 +48,15 @@ public sealed class AgentSession(
     /// <summary>最近一次调用模型时上下文用了多少 token（输入 + 输出），界面上显示。</summary>
     private int? _contextUsed;
 
-    public async Task<TurnStats> RunAsync(JsonArray history, string question, CancellationToken ct)
+    public Task<TurnStats> RunAsync(JsonArray history, string question, CancellationToken ct) =>
+        RunAsync(history, question, null, ct);
+
+    /// <summary>attached：运维这次提问附带的图片和文件（docs/adr/0020）。</summary>
+    public async Task<TurnStats> RunAsync(JsonArray history, string question, Attachments? attached, CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();
         int toolCalls = 0;
-        history.Add(new JsonObject { ["role"] = "user", ["content"] = question });
+        history.Add(new JsonObject { ["role"] = "user", ["content"] = MessageAttachments.UserContent(question, attached) });
 
         JsonArray tools = BuildTools();
         _toolsChars = ContextManager.Size(tools);
@@ -238,10 +243,14 @@ public sealed class AgentSession(
 
         foreach (PendingInput input in inputs)
         {
-            await emit(CaseEventKind.User, new { text = input.Text, userId = input.UserId, interject = true });
+            await emit(CaseEventKind.User, new
+            {
+                text = input.Text, userId = input.UserId, interject = true, images = input.Attachments.Images, files = input.Attachments.Files,
+            });
         }
 
-        history.Add(new JsonObject { ["role"] = "user", ["content"] = InterjectionPrefix + string.Join("\n\n", inputs.Select(i => i.Text)) });
+        string text = InterjectionPrefix + string.Join("\n\n", inputs.Select(i => i.Text).Where(t => t.Length > 0));
+        history.Add(new JsonObject { ["role"] = "user", ["content"] = MessageAttachments.UserContent(text, Attachments.Combine(inputs.Select(i => i.Attachments))) });
     }
 
     /// <summary>轮次中途被取消或出错时，给还没有结果的工具调用补上结果，否则下次请求模型会报 400。</summary>
@@ -355,6 +364,9 @@ public sealed class AgentSession(
 
         JsonArray request = WithSystemPrompt(prepared);
         _lastRequestChars = ContextManager.Size(request) + _toolsChars;
+
+        // 附件引用最后才换掉：图片换成 base64，文件按需上传给 DeepSeek 换成 file_id；长度估算按每个附件固定的字符数算（docs/adr/0020）。
+        await MessageAttachments.ExpandAsync(request, attachments, llmOptions.SupportsImages, llmOptions.SupportsFiles, ct);
         return request;
     }
 

@@ -67,8 +67,23 @@
             <template v-else>
               <!-- 变更执行完自动发起的验证轮不显示提问，接着上一轮的变更卡片往下看即可。 -->
               <div v-for="u in t.users.filter((x) => !x.data.changeId)" :key="u.id" class="msg user">
-                <div class="user-bubble">
-                  <span v-if="u.data.interject" class="interject-tag">插话</span>{{ u.data.text }}
+                <div class="user-col">
+                  <div v-if="u.data.files?.length" class="user-files">
+                    <a v-for="f in u.data.files" :key="f.id" class="user-file" :href="attachmentUrl(props.id, f.id)" target="_blank" :title="`下载 ${f.name}`">
+                      <el-icon :size="18"><Document /></el-icon>
+                      <span class="user-file-meta">
+                        <span class="user-file-name">{{ f.name }}</span>
+                        <span class="user-file-size">{{ formatSize(f.size) }}</span>
+                      </span>
+                    </a>
+                  </div>
+                  <div v-if="u.data.images?.length" class="user-images">
+                    <el-image v-for="(img, k) in u.data.images" :key="img" :src="attachmentUrl(props.id, img)" fit="cover" lazy
+                      :preview-src-list="u.data.images.map((x) => attachmentUrl(props.id, x))" :initial-index="k" preview-teleported hide-on-click-modal />
+                  </div>
+                  <div v-if="u.data.text || u.data.interject" class="user-bubble">
+                    <span v-if="u.data.interject" class="interject-tag">插话</span>{{ u.data.text }}
+                  </div>
                 </div>
               </div>
 
@@ -109,7 +124,10 @@
           <div v-if="kase.status === 'open' && pending.length" class="pending">
             <div v-for="p in pending" :key="p.id" class="pending-item">
               <span class="pending-tag" :class="p.mode">{{ p.mode === 'interject' ? '插话 · 当前步骤完成后送达' : '排队 · 答完后发送' }}</span>
-              <span class="pending-text" :title="p.text">{{ p.text }}</span>
+              <span class="pending-text" :title="p.text">
+                <span v-if="p.images?.length" class="pending-images">[图片 ×{{ p.images.length }}]</span>
+                <span v-if="p.files?.length" class="pending-images">[文件 ×{{ p.files.length }}]</span>{{ p.text }}
+              </span>
               <button v-if="p.mode === 'queue'" type="button" class="pending-btn" title="不等答完，插进当前这一轮" @click="interjectPending(p)">插话</button>
               <button type="button" class="pending-btn" title="撤回到输入框" @click="withdrawPending(p)">撤回</button>
             </div>
@@ -122,8 +140,8 @@
               <button type="button" class="grant-x" aria-label="撤销" @click="revokeGrant(g)">×</button>
             </span>
           </div>
-          <Composer v-if="kase.status === 'open'" ref="composer" v-model="text" :running="running" :sending="sending"
-            placeholder="继续追问或补充现象" @send="send" @stop="cancel" />
+          <Composer v-if="kase.status === 'open'" ref="composer" v-model="text" v-model:attachments="attachments" :running="running" :sending="sending"
+            :allow-images="siteImageInput" :allow-files="siteFileInput" placeholder="继续追问或补充现象" @send="send" @stop="cancel" />
           <div v-else class="closed-notice">
             <span>这个排查已结案，不能继续追问。</span>
             <el-button type="primary" link @click="router.push('/cases')">新建排查</el-button>
@@ -164,10 +182,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { CircleCheck, CopyDocument, MoreFilled, WarningFilled } from '@element-plus/icons-vue'
+import { CircleCheck, CopyDocument, Document, MoreFilled, WarningFilled } from '@element-plus/icons-vue'
 import { api, formatSeconds, formatTime, ratingText, ratingType } from '../api'
 import { caseStore, loadCases } from '../caseStore'
 import { copyText } from '../markdown'
+import { attachmentBody, attachmentUrl, fileAttachment, formatSize, imageAttachment } from '../attachments'
 import Composer from '../components/Composer.vue'
 import MarkdownView from '../components/MarkdownView.vue'
 import ToolSteps from '../components/ToolSteps.vue'
@@ -187,6 +206,8 @@ const pending = ref([])
 /** 这个 case 里允许不再询问的命令类别（服务端推送）。 */
 const grants = ref([])
 const text = ref('')
+/** 输入框里待发送的图片和文件（docs/adr/0020）。 */
+const attachments = ref([])
 const sending = ref(false)
 const failureReasons = ref([])
 const closing = reactive({ visible: false, rating: '', failureReason: '', rootCause: '', loading: false })
@@ -209,6 +230,9 @@ const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
 
 // 执行器是否在线看站点列表（侧栏加载时会取，定时刷新）。
 const siteOnline = computed(() => !!caseStore.sites.find((s) => s.id === kase.value?.site.id)?.online)
+// 站点用的模型能不能看图，决定输入框能不能附图。
+const siteImageInput = computed(() => !!caseStore.sites.find((s) => s.id === kase.value?.site.id)?.imageInput)
+const siteFileInput = computed(() => !!caseStore.sites.find((s) => s.id === kase.value?.site.id)?.fileInput)
 const needsReason = computed(() => closing.rating && closing.rating !== 'correct')
 const scroller = ref(null)
 const composer = ref(null)
@@ -350,16 +374,19 @@ function connect() {
 
 /** agent 空闲时直接开始回答；正在回答时按 mode 排队（默认）或插话。 */
 async function send(mode = 'queue') {
-  if (!text.value.trim() || sending.value) return
-  if (await postMessage(text.value, mode)) text.value = ''
+  if ((!text.value.trim() && !attachments.value.length) || sending.value) return
+  if (await postMessage(text.value, mode, attachmentBody(attachments.value))) {
+    text.value = ''
+    attachments.value = []
+  }
 }
 
 /** 发一条消息（输入框，或者点 agent 提问的选项）。成功返回 true。 */
-async function postMessage(message, mode = 'queue') {
+async function postMessage(message, mode = 'queue', attached = {}) {
   if (sending.value) return false
   sending.value = true
   try {
-    const res = await api.post(`/api/cases/${props.id}/messages`, { text: message, mode })
+    const res = await api.post(`/api/cases/${props.id}/messages`, { text: message, mode, ...attached })
     if (!res?.queued) running.value = true
     stickToBottom = true
     scrollToBottom()
@@ -383,16 +410,22 @@ async function cancel() {
   }
 }
 
-function restoreToComposer(texts) {
-  if (!texts.length) return
-  text.value = [...texts, text.value].filter((x) => x.trim()).join('\n\n')
+/** items：撤回的消息 [{ text, images, files }]。附件已经存在服务端，放回输入框时只带编号，重新发送不用再上传。 */
+function restoreToComposer(items) {
+  if (!items.length) return
+  text.value = [...items.map((x) => x.text), text.value].filter((x) => x?.trim()).join('\n\n')
+  const restored = [
+    ...items.flatMap((x) => x.files || []).map((f) => fileAttachment({ value: f.id, name: f.name, size: f.size })),
+    ...items.flatMap((x) => x.images || []).map((id) => imageAttachment(id, attachmentUrl(props.id, id))),
+  ]
+  attachments.value = [...restored, ...attachments.value]
   nextTick(() => composer.value?.focus())
 }
 
 async function withdrawPending(p) {
   try {
     const res = await api.del(`/api/cases/${props.id}/pending/${p.id}`)
-    restoreToComposer([res.text])
+    restoreToComposer([res])
   } catch (e) {
     ElMessage.error(e.message)
   }
@@ -558,8 +591,70 @@ onBeforeUnmount(() => source?.close())
   display: flex;
   justify-content: flex-end;
 }
-.user-bubble {
+.user-col {
   max-width: 80%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.user-images {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.user-images .el-image {
+  width: 120px;
+  height: 120px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  cursor: zoom-in;
+}
+.user-files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.user-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text-secondary);
+  text-decoration: none;
+  background: var(--surface);
+}
+.user-file:hover {
+  background: var(--hover);
+}
+.user-file-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.4;
+}
+.user-file-name {
+  color: var(--text);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.user-file-size {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.pending-images {
+  margin-right: 4px;
+  color: var(--text-muted);
+}
+.user-bubble {
+  max-width: 100%;
   background: var(--user-bubble);
   padding: 10px 16px;
   border-radius: 18px;
@@ -783,8 +878,12 @@ onBeforeUnmount(() => source?.close())
   .chat-foot {
     padding: 0 12px 10px;
   }
-  .user-bubble {
+  .user-col {
     max-width: 90%;
+  }
+  .user-images .el-image {
+    width: 88px;
+    height: 88px;
   }
 }
 </style>

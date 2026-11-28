@@ -405,6 +405,9 @@ namespace RemoteOps.Cloud.Data.Migrations
                     b.Property<string>("LlmBaseUrl")
                         .HasColumnType("text");
 
+                    b.Property<bool>("LlmImages")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("LlmModel")
                         .HasColumnType("text");
 

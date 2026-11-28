@@ -123,6 +123,85 @@ public sealed class LlmClient(HttpClient http)
         }
     }
 
+    /// <summary>上传文件、等 DeepSeek 解析完最多等多久（官方上传和解析各限 120 秒）。</summary>
+    private const int UploadTimeoutSeconds = 300;
+
+    /// <summary>
+    /// 把文件上传给 DeepSeek Files API（docs/adr/0020），返回 file_id。DeepSeek 解析成功后才返回，
+    /// 文档按页计费；到期后对方自动删除。multipart 里 purpose 要放在 file 前面。
+    /// </summary>
+    public async Task<string> UploadFileAsync(
+        LlmOptions options, string path, string fileName, string purpose, int expiresSeconds, CancellationToken ct)
+    {
+        string url = options.BaseUrl.TrimEnd('/') + "/files";
+        string? apiKey = string.IsNullOrWhiteSpace(options.ApiKeyEnv) ? null : Environment.GetEnvironmentVariable(options.ApiKeyEnv);
+        for (int attempt = 1; ; attempt++)
+        {
+            await using FileStream file = File.OpenRead(path);
+            using var form = new MultipartFormDataContent
+            {
+                { new StringContent(purpose), "purpose" },
+                { new StringContent("created_at"), "expires_after[anchor]" },
+                { new StringContent(expiresSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)), "expires_after[seconds]" },
+            };
+            var fileContent = new StreamContent(file);
+            fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            form.Add(fileContent, "file", fileName);
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = form };
+            if (!string.IsNullOrEmpty(apiKey))
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            }
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(UploadTimeoutSeconds));
+            string text;
+            HttpStatusCode status;
+            try
+            {
+                using HttpResponseMessage response = await http.SendAsync(request, timeout.Token);
+                status = response.StatusCode;
+                text = await response.Content.ReadAsStringAsync(timeout.Token);
+            }
+            catch (HttpRequestException) when (attempt < MaxAttempts)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2 * attempt), ct);
+                continue;
+            }
+            catch (HttpRequestException ex)
+            {
+                throw new LlmException($"上传附件「{fileName}」失败，无法连接大模型接口：{ex.Message}");
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new LlmException($"上传附件「{fileName}」超时（{UploadTimeoutSeconds} 秒），文件可能太大或页数太多。");
+            }
+
+            if (IsRetryable(status) && attempt < MaxAttempts)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2 * attempt), ct);
+                continue;
+            }
+
+            if ((int)status is < 200 or > 299)
+            {
+                throw new LlmException($"模型接口没能解析附件「{fileName}」（HTTP {(int)status}）：{Shorten(text)}");
+            }
+
+            string? id = null;
+            try
+            {
+                id = JsonNode.Parse(text)?["id"]?.GetValue<string>();
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+            {
+            }
+
+            return id is { Length: > 0 } ? id : throw new LlmException($"上传附件「{fileName}」后没有拿到 file_id：{Shorten(text)}");
+        }
+    }
+
     private static bool IsRetryable(HttpStatusCode status) =>
         status is HttpStatusCode.TooManyRequests or HttpStatusCode.InternalServerError
             or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;

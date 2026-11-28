@@ -113,6 +113,10 @@
         <el-form-item label="Key 环境变量"><el-input v-model="form.llmApiKeyEnv" placeholder="不需要 Key 时留空" /></el-form-item>
         <el-form-item label="思考模式"><el-input v-model="form.llmThinking" placeholder="enabled / disabled；填 - 表示不发送" /></el-form-item>
         <el-form-item label="思考强度"><el-input v-model="form.llmReasoningEffort" placeholder="low / high / max；填 - 表示不发送" /></el-form-item>
+        <el-form-item label="能看图">
+          <el-switch v-model="form.llmImages" :disabled="!form.llmBaseUrl" />
+          <div class="muted">填了接口地址时生效：模型支持图片输入才打开，打开后运维可以在排查里附截图。不填接口地址时按全局配置。附 PDF、Word、Excel 等文件要用 DeepSeek 官方接口的文件解析，只有接口地址是 api.deepseek.com 时才能用。</div>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="edit.visible = false">取消</el-button>
@@ -292,6 +296,7 @@ function openEdit(row) {
     llmApiKeyEnv: s.llmApiKeyEnv || '',
     llmThinking: s.llmThinking || '',
     llmReasoningEffort: s.llmReasoningEffort || '',
+    llmImages: !!s.llmImages,
   })
   Object.assign(edit, { visible: true, id: row?.state.id ?? null, saving: false })
 }

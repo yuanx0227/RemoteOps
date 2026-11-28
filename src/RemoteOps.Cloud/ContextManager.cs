@@ -117,7 +117,35 @@ public static class ContextManager
     /// </summary>
     public static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    public static int Size(JsonArray messages) => messages.ToJsonString(Json).Length;
+    /// <summary>
+    /// 一张图片按多少字符估算。DeepSeek 把图片缩到约 1300×1300，最多约 1000 个 token（docs/adr/0020）；
+    /// 历史里存的只是图片编号，不按它的长度算。
+    /// </summary>
+    public const int ImageChars = 1500;
+
+    /// <summary>
+    /// 一个文件附件按多少字符估算。解析后的文字长度事先不知道，取一个中等文档的量；
+    /// 估少了由模型返回的真实用量校准，真超长了走超长兜底（总结掉以前的轮次，较早的附件随之去掉）。
+    /// </summary>
+    public const int FileChars = 20_000;
+
+    public static int Size(JsonArray messages)
+    {
+        string json = messages.ToJsonString(Json);
+        return json.Length + Occurrences(json, MessageAttachments.ImagePrefix) * ImageChars
+            + Occurrences(json, MessageAttachments.FilePrefix) * FileChars;
+    }
+
+    private static int Occurrences(string text, string value)
+    {
+        int n = 0;
+        for (int i = text.IndexOf(value, StringComparison.Ordinal); i >= 0; i = text.IndexOf(value, i + 1, StringComparison.Ordinal))
+        {
+            n++;
+        }
+
+        return n;
+    }
 
     /// <summary>可以总结掉的范围 [0, end)：当前轮和它之前 keepRecentTurns 轮保留原文。没有可总结的返回 0。</summary>
     public static int CompactionEnd(JsonArray history, int keepRecentTurns)
@@ -146,7 +174,9 @@ public static class ContextManager
             switch (Role(m))
             {
                 case "user":
-                    sb.AppendLine(content.StartsWith(SummaryPrefix) ? content : $"运维：{content}");
+                    int images = MessageAttachments.ImageCount(m?["content"]);
+                    string attached = images > 0 ? $"（附了 {images} 张图片）" : "";
+                    sb.AppendLine(content.StartsWith(SummaryPrefix) ? content : $"运维：{content}{attached}");
                     break;
                 case "assistant":
                     if (m?["tool_calls"] is JsonArray calls)
@@ -210,5 +240,6 @@ public static class ContextManager
 
     private static string? Role(JsonNode? m) => m?["role"] is JsonValue v && v.TryGetValue(out string? s) ? s : null;
 
-    private static string? Content(JsonNode? m) => m?["content"] is JsonValue v && v.TryGetValue(out string? s) ? s : null;
+    /// <summary>消息的文字；带图片的 user 消息（内容数组）取其中的文字部分。</summary>
+    private static string? Content(JsonNode? m) => MessageAttachments.Text(m?["content"]);
 }

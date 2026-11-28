@@ -14,8 +14,14 @@ public static class InputMode
     public static bool IsValid(string? mode) => mode is Queue or Interject;
 }
 
-/// <summary>还没交给 agent 的一条消息。</summary>
-public sealed record PendingInput(string Id, string Text, int UserId, string Mode, DateTime At);
+/// <summary>还没交给 agent 的一条消息，带着附件（docs/adr/0020）。</summary>
+public sealed record PendingInput(string Id, string Text, int UserId, string Mode, DateTime At, Attachments Attachments)
+{
+    public PendingInput(string id, string text, int userId, string mode, DateTime at)
+        : this(id, text, userId, mode, at, Attachments.None)
+    {
+    }
+}
 
 /// <summary>
 /// 每个 case 的待发消息（docs/adr/0016）：agent 正在回答时运维发的消息先放在这里，
@@ -29,7 +35,7 @@ public sealed class CaseInbox
     private readonly ConcurrentDictionary<long, List<PendingInput>> _items = new();
 
     /// <summary>加一条；满了返回 null。</summary>
-    public PendingInput? Add(long caseId, string text, int userId, string mode)
+    public PendingInput? Add(long caseId, string text, int userId, string mode, Attachments? attachments = null)
     {
         List<PendingInput> list = _items.GetOrAdd(caseId, _ => new());
         lock (list)
@@ -39,7 +45,7 @@ public sealed class CaseInbox
                 return null;
             }
 
-            var input = new PendingInput(Guid.NewGuid().ToString("N")[..12], text, userId, mode, DateTime.UtcNow);
+            var input = new PendingInput(Guid.NewGuid().ToString("N")[..12], text, userId, mode, DateTime.UtcNow, attachments ?? Attachments.None);
             list.Add(input);
             return input;
         }
